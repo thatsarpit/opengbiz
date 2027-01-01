@@ -6,6 +6,28 @@ semantic versioning. A code release is not a deployment: upgrading a live
 Worker additionally requires the pre-deploy gate in `DEPLOY.md` (migrations
 first, secrets as Secret bindings, distinct approval token).
 
+## [2.27.0] — 2027-01-02
+
+### Added
+- Competitor switcher importers (`src/switcher-import.mjs`): preview-first
+  CSV import for operators leaving Birdeye, Podium, NiceJob, GatherUp or
+  Grade.us — tolerant header-alias mapping shown in the preview, scored
+  source detection, contacts normalised with blocked/opted-out rows kept
+  suppressed, consent marked unconfirmed until a human confirms a lawful
+  basis, review-archive summary across every star band (no gating filter),
+  and guardrail-clean template candidates from the operator's own past
+  replies, mergeable as a settings bundle with no invented rules.
+  Local-only CLI (`scripts/switcher-import-preview.mjs`, `--summary`
+  redacts PII) so customer data is never uploaded to evaluate switching;
+  importing sends nothing and posts nothing, approval gate untouched.
+  Fictional example exports in `examples/switcher-import/`.
+- Switcher SEO pages: `/switch/` hub plus
+  `/switch/from-{birdeye,podium,nicejob,gatherup,grade-us}/` with dated,
+  sourced export steps, what moves / what stays on Google, and a
+  not-affiliated disclaimer. In sitemap + robots; landing footer links
+  Switch; public `GET /api/switcher/vendors` metadata. Research:
+  `docs/research/2027-01-02-competitor-importers.md`.
+
 ## [2.26.0] — 2027-01-02
 
 ### Added

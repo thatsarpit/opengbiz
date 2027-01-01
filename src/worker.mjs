@@ -36,6 +36,8 @@ import { BENCHMARK_PATHS, benchmarkHtml } from "./benchmarks.mjs";
 import { handleDashboardRoute } from "./dashboard-api.mjs";
 import { handlePwaRoute } from "./pwa.mjs";
 import { listTemplatePacks, templatePackBundle } from "./template-packs.mjs";
+import { SWITCHER_PATHS, switcherHtml } from "./switcher-pages.mjs";
+import { listSwitcherVendors } from "./switcher-import.mjs";
 import { reviewRequestKit, REVIEW_REQUEST_LANGUAGES } from "./review-request.mjs";
 import { handleTenantRoute, handleBillingWebhookRoute } from "./tenant-api.mjs";
 import { tenancyEnabled } from "./tenancy.mjs";
@@ -1128,7 +1130,7 @@ export default {
   try {
     const url = new URL(req.url);
     const path = url.pathname;
-    const getOnly = ["/", "/start", "/pricing", "/login", "/launches", "/connect", "/oauth/callback", "/demo", "/dashboard", "/app", "/docs", "/openapi.json", "/health", "/gbp", "/gbp/privacy", "/privacy", "/terms", "/robots.txt", "/sitemap.xml", "/favicon.svg", "/api/pricing", "/api/template-packs", ...BENCHMARK_PATHS];
+    const getOnly = ["/", "/start", "/pricing", "/login", "/launches", "/connect", "/oauth/callback", "/demo", "/dashboard", "/app", "/docs", "/openapi.json", "/health", "/gbp", "/gbp/privacy", "/privacy", "/terms", "/robots.txt", "/sitemap.xml", "/favicon.svg", "/api/pricing", "/api/template-packs", "/api/switcher/vendors", ...BENCHMARK_PATHS, ...SWITCHER_PATHS];
     const postOnly = ["/api/checkout/razorpay", "/api/webhooks/razorpay", "/pubsub", "/approvals", "/connect-link", "/client-bindings", "/scoped-tokens", CRON_PATH];
     const proposalAction = path.match(/^\/proposals\/([A-Za-z0-9-]{1,64})\/(approve|reject)$/);
     const disconnectPath = path.match(/^\/clients\/([a-z0-9][a-z0-9-]{0,63})\/disconnect$/);
@@ -1490,7 +1492,11 @@ export default {
         time: new Date().toISOString() }); }
     // Canonical legal pages (exact OAuth consent-screen URLs). Legacy
     // /gbp + /gbp/privacy redirect so there is one homepage/privacy URL.
+    if (path === "/api/switcher/vendors") { // public metadata only; import preview is local CLI, no PII upload
+      return json({ vendors: listSwitcherVendors(),
+        note: "Preview a competitor CSV locally with scripts/switcher-import-preview.mjs. Importing sends nothing and posts nothing; opted-out contacts stay suppressed and consent must be confirmed before any outreach." }); }
     if (BENCHMARK_PATHS.includes(path)) return html(benchmarkHtml(path, canonicalOrigin(env, url)), { cache: true });
+    if (SWITCHER_PATHS.includes(path)) return html(switcherHtml(path, canonicalOrigin(env, url)), { cache: true });
     if (path === "/privacy") return html(privacyHtml(canonicalOrigin(env, url)), { cache: true });
     if (path === "/terms") return html(termsHtml(canonicalOrigin(env, url)), { cache: true });
     if (path === "/gbp" || path === "/gbp/privacy")
