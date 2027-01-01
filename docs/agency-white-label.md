@@ -5,6 +5,15 @@ implements branding validation, tenant slugs, signed client approval links
 and quorum policy with tests; nothing is served until hosted tenancy gates
 pass. Self-hosted MIT core stays free; white-label + hosted WhatsApp
 approval + custom domain are the paid layer. Custom domains remain build.
+Client report links (v2.29.0, `src/client-report.mjs`): aggregate-only
+allowlist sanitiser, signed expiring token bound to scope/client/epoch/
+report hash, branded noindex renderer, fictional public sample at
+`/client-report/`. Real per-client links additionally gate on per-link
+revocation + access audit, `Cache-Control: no-store` on the report route
+(never the public cache the fictional sample uses), opaque scope/client
+IDs (the signed payload is readable by the link holder), and branding
+loaded by scope matching the link's branding hash — see
+`docs/research/2027-01-02-client-report-link.md`.
 
 ## Branding
 

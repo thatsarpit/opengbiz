@@ -272,7 +272,7 @@ https://opengbiz.arpitbajpai.io/mcp
 <details class="reveal"><summary>Can it get me more reviews or remove bad ones?</summary><p>No. We do not send review requests, buy reviews, gate unhappy customers or suppress anything.</p></details>
 <details class="reveal"><summary>Which countries and languages?</summary><p>Anywhere Google Business Profile works. Drafts in English, Hindi or Hinglish per business. USD internationally, INR in India.</p></details>
 <details class="reveal"><summary>What if I cancel?</summary><p>Your profile, reviews and replies are always yours, and you can revoke our access in Google settings any time. Download the one-click exit bundle before you go: your reply templates, tone settings, auto-draft rules and workflow notes in one checksummed JSON file with a leave-any-time checklist — it imports straight back into OpenGBiz, hosted or self-hosted, with no credential fields by design. Same code is MIT open source, no export fee, no lock-in.</p></details>
-<details class="reveal"><summary>Do you work with agencies?</summary><p>Yes — Agency covers up to 25 client locations in one approval queue. <a href="${WA_AGENCY}">Talk on WhatsApp</a>.</p></details>
+<details class="reveal"><summary>Do you work with agencies?</summary><p>Yes — Agency covers up to 25 client locations in one approval queue, with white-label client reports included as hosted Agency tenancy opens (sample live today). <a href="/client-report/">See a sample client report</a>. <a href="${WA_AGENCY}">Talk on WhatsApp</a>.</p></details>
 </section>
 
 <div class="final reveal"><h2>Answer the next review like you mean it.</h2>
@@ -280,7 +280,7 @@ https://opengbiz.arpitbajpai.io/mcp
 <div class="cta"><a class="btn primary magnetic" href="/start">Start — slot confirmed first</a><a class="btn wa magnetic" href="${WA}">Chat on WhatsApp</a><a class="btn ghost magnetic" href="${GH}">Self-host $0</a></div></div>
 </main>
 <footer><div class="wrap foot"><span>${APP_NAME} v${VERSION} · Open-source Google Business Profile management. Not affiliated with Google or WhatsApp.</span>
-<span><a href="/start">Start</a> · <a href="/dashboard">Demo</a> · <a href="/app">Sign in</a> · <a href="/docs">Docs</a> · <a href="/benchmarks/">Benchmarks</a> · <a href="/try/">Try free</a> · <a href="/switch/">Switch</a> · <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="mailto:${SUPPORT_EMAIL}">${SUPPORT_EMAIL}</a> · <a href="${GH}">GitHub</a></span></div></footer>
+<span><a href="/start">Start</a> · <a href="/dashboard">Demo</a> · <a href="/app">Sign in</a> · <a href="/docs">Docs</a> · <a href="/benchmarks/">Benchmarks</a> · <a href="/try/">Try free</a> · <a href="/switch/">Switch</a> · <a href="/client-report/">Client reports</a> · <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="mailto:${SUPPORT_EMAIL}">${SUPPORT_EMAIL}</a> · <a href="${GH}">GitHub</a></span></div></footer>
 <a class="btn wa sticky-wa" href="${WA}">Chat on WhatsApp — $0 self-host, hosted $12</a>
 <script>
 document.documentElement.classList.add("js");

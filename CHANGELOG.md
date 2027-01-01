@@ -6,6 +6,27 @@ semantic versioning. A code release is not a deployment: upgrading a live
 Worker additionally requires the pre-deploy gate in `DEPLOY.md` (migrations
 first, secrets as Secret bindings, distinct approval token).
 
+## [2.29.0] — 2027-01-02
+
+### Added
+- White-label client report link foundation (`src/client-report.mjs`) +
+  public sample at `/client-report/`: aggregate-only allowlist sanitiser
+  (reviewer names/text and unknown keys dropped, contact/domain/token-
+  shaped labels rejected, inconsistent counts fail closed, unmeasured sections
+  render "not measured", never fake zero), signed expiring link token
+  (max 30 days) bound to scope + client + connection epoch + exact
+  report hash with uniform-null verification, and a branded, noindex,
+  script-free report renderer (powered-by removal only via plan
+  entitlement, never a caller flag). The public page is a fictional
+  sample with an honest status note: real per-client links ship with
+  hosted tenancy once per-link revocation and access audit land, because
+  a share link is a bearer credential. In sitemap + robots; landing
+  footer/FAQ link Client reports. Research:
+  `docs/research/2027-01-02-client-report-link.md` — white-label
+  reporting is table stakes but usually gated (contract minimums, logo
+  add-ons, quote-only tiers) and portal-bound, so the wedge is packaging:
+  no-login expiring link, white label included, aggregate proof-of-work.
+
 ## [2.28.0] — 2027-01-02
 
 ### Added

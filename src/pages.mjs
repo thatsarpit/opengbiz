@@ -47,6 +47,7 @@ export function openApiJson(tools) {
       "/clients/{id}/disconnect": { post: { summary: "Disconnect client (approval bearer): revoke grant, delete stored token, mark revoked", security: [{ bearer: [] }] } },
       "/api/dashboard/health": { get: { summary: "Dashboard health: clients, token alerts, active approvals (session required)" } },
       "/api/dashboard/audit": { get: { summary: "Audit log page, keyset pagination (session required)" } },
+      "/client-report/": { get: { summary: "White-label client report explainer + fictional sample (real per-client links gated on tenancy, revocation and access audit)" } },
       "/docs": { get: { summary: "HTML docs" } } },
     components: { securitySchemes: { bearer: { type: "http", scheme: "bearer" } } },
     "x-mcp-tools": tools };
