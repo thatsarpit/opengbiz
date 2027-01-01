@@ -1,0 +1,32 @@
+{
+  "name": "opengbiz",
+  "version": "2.4.0",
+  "private": true,
+  "type": "module",
+  "description": "Free, agent-first Google Business Profile management on Cloudflare. Reviews, posts and reports for every client, approval-gated.",
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "homepage": "https://github.com/thatsarpit/opengbiz",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/thatsarpit/opengbiz.git"
+  },
+  "bugs": {
+    "url": "https://github.com/thatsarpit/opengbiz/issues"
+  },
+  "keywords": [
+    "google-business-profile",
+    "mcp",
+    "cloudflare-workers",
+    "local-seo",
+    "reviews",
+    "open-source"
+  ]
+}
