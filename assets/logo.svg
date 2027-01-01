@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="OpenGBiz logo">
+  <rect width="64" height="64" rx="14" fill="#09090b"/>
+  <path d="M32 8c-8.8 0-16 7.1-16 15.8C16 35.5 32 56 32 56s16-20.5 16-32.2C48 15.1 40.8 8 32 8z"
+        fill="none" stroke="#fafafa" stroke-width="3.5"/>
+  <path d="M24.5 24.5l5.2 5.2L40 19.4" fill="none" stroke="#22c55e" stroke-width="4"
+        stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

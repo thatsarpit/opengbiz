@@ -1,4 +1,8 @@
--- v2.3 security audit fixes. Apply BEFORE deploying the v2.3 Worker.
+-- v2.3 security audit fixes. Apply after 0002 and BEFORE deploying v2.3+ Worker code.
+-- EXACTLY ONCE per database: the ALTER TABLE statements below are not re-runnable
+-- (SQLite has no ADD COLUMN IF NOT EXISTS). Use tracked migrations
+-- (wrangler d1 migrations apply) or the baseline procedure in DEPLOY.md section 3;
+-- never re-run this file against a database that already has attempts/claimed_at.
 -- Single-use nonces for signed OAuth connect links (hash only, never the nonce).
 CREATE TABLE IF NOT EXISTS gbp_connect_nonces(
   nonce_hash TEXT PRIMARY KEY, client_id TEXT NOT NULL,

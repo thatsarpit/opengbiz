@@ -7,9 +7,16 @@ MCP_BEARER_TOKEN=
 # MCP_BEARER_TOKEN and must never be given to the calling agent, otherwise the
 # agent can approve its own writes. Approvals fail closed until this is set.
 APPROVAL_BEARER_TOKEN=
+# Human viewer login for the live read-only dashboard at /app. MUST differ
+# from MCP_BEARER_TOKEN and APPROVAL_BEARER_TOKEN; exchanged once for an
+# 8-hour HttpOnly session cookie. /app fails closed (503) until set.
+DASHBOARD_BEARER_TOKEN=
 # base64 of exactly 32 random bytes:
 TOKEN_ENCRYPTION_KEY=
-# Optional; /pubsub stays disabled (503) until set. Configure the Pub/Sub push
-# endpoint with ?token=<this value> or an x-pubsub-secret header.
+# Optional; /pubsub stays disabled (503) until set. The secret is accepted
+# ONLY in the x-pubsub-secret header — a ?token= query value is rejected.
+# Direct Google Pub/Sub push cannot set custom headers; see DEPLOY.md.
 PUBSUB_SECRET=
+# Reserved for the authenticated dashboard (not read by v2.6.0 code):
+# DASHBOARD_BEARER_TOKEN=
 GOOGLE_APP_STATUS=testing

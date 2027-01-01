@@ -1,16 +1,65 @@
-# Copy to wrangler.toml, create your own D1, deploy free on Cloudflare.
-# Working name only — rename in src/config.mjs + package.json when final name is chosen.
+# OpenGBiz — example Wrangler config. Copy to wrangler.toml (gitignored) and
+# fill in YOUR values. Never commit wrangler.toml, .dev.vars, or any secret.
+# Full procedure: DEPLOY.md. Secret/var names only below — no values.
+#
+#   cp wrangler.example.toml wrangler.toml
+#   npx wrangler d1 create opengbiz        # paste the returned id below
+#   npx wrangler d1 migrations apply opengbiz --remote
+#   npx wrangler secret put <NAME>          # for each secret in DEPLOY.md
+#   npx wrangler deploy
+
 name = "opengbiz"
 main = "src/worker.mjs"
+# Keep this date; only bump it deliberately and re-run the full test suite +
+# smoke script afterwards (compatibility dates change runtime behaviour).
 compatibility_date = "2026-12-31"
+
+# Default *.workers.dev URL. Set false only once a custom domain/route below
+# is live, or you will lock yourself out of the deployed Worker.
+workers_dev = true
+
+# Custom domain (optional, placeholder — uncomment and edit; the zone must be
+# in the same Cloudflare account). If you use one, the OAuth redirect URI and
+# every client-facing link must use this origin, not workers.dev:
+# routes = [{ pattern = "gbp.example.com", custom_domain = true }]
+
+# Publishes due, human-approved scheduled posts + housekeeping (expiry and
+# 90-day event/audit cleanup). Do not remove: scheduled posts never publish
+# without it.
 [triggers]
-crons = ["*/15 * * * *"]  # publishes due approved scheduled posts
+crons = ["*/15 * * * *"]
+
+# Non-secret variables (plain text is fine for these — and ONLY these).
+# GOOGLE_APP_STATUS: "testing" until Google OAuth verification passes, then
+# "production". It only controls token-expiry warnings in this code; it does
+# not change Google's behaviour. Anything other than "production" is treated
+# as testing (7-day refresh-token warning).
+[vars]
+GOOGLE_APP_STATUS = "testing"
+
+# D1 binding. The code reads env.DB and uses gbp_-prefixed tables only, so:
+#  - Fresh install: create a new D1 (above) and apply migrations 0001-0005.
+#  - Existing/shared D1 (e.g. an account at its D1 database limit): point
+#    database_name/database_id at that existing database instead. The gbp_
+#    tables coexist with other apps' tables; no other table is touched.
+#    Read the "existing database" section of DEPLOY.md BEFORE applying
+#    migrations there — 0003 must run exactly once.
+# migrations_dir + the default d1_migrations tracking table make
+# `wrangler d1 migrations apply` apply only unapplied files, in order.
 [[d1_databases]]
 binding = "DB"
 database_name = "opengbiz"
 database_id = "REPLACE_WITH_YOUR_D1_ID"
-# Secrets (wrangler secret put): GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET,
-# MCP_BEARER_TOKEN, APPROVAL_BEARER_TOKEN (separate, human-held, never given
-# to the agent), TOKEN_ENCRYPTION_KEY (base64 32 random bytes),
-# PUBSUB_SECRET (optional; /pubsub disabled until set)
-# Migrations: 0001_init.sql, 0002_features.sql, then 0003_security.sql (before deploy)
+migrations_dir = "migrations"
+
+# Secrets — set with `npx wrangler secret put <NAME>` (or dashboard:
+# Worker > Settings > Variables and Secrets > Add > type "Secret").
+# NEVER put these in [vars], wrangler.toml, a committed .dev.vars, or chat:
+#   GOOGLE_CLIENT_ID        OAuth web client id (secret binding by convention)
+#   GOOGLE_CLIENT_SECRET    OAuth web client secret; rotate if ever exposed
+#   MCP_BEARER_TOKEN        agent-held MCP bearer, >=16 chars, long random
+#   APPROVAL_BEARER_TOKEN   human-held only, >=16 chars, MUST differ from MCP
+#   TOKEN_ENCRYPTION_KEY    base64 of exactly 32 random bytes
+#   PUBSUB_SECRET           optional; /pubsub disabled (503) until set
+#   DASHBOARD_BEARER_TOKEN  human viewer login for /app, distinct from both
+#                           bearers above; /app fails closed (503) until set

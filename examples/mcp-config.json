@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "opengbiz": {
+      "url": "https://<your-worker>/mcp",
+      "headers": {
+        "Authorization": "Bearer <MCP_BEARER_TOKEN>"
+      }
+    }
+  }
+}

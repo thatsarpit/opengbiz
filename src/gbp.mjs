@@ -138,7 +138,8 @@ export function compactReview(r){const stars={ONE:1,TWO:2,THREE:3,FOUR:4,FIVE:5}
   reviewer:r.reviewer?.displayName||null, comment:(r.comment||"").slice(0,500),
   created_at:r.createTime||null, updated_at:r.updateTime||null,
   replied:!!r.reviewReply, reply:(r.reviewReply?.comment||"").slice(0,500)||null,
-  reply_truncated:(r.reviewReply?.comment||"").length>500};}
+  reply_truncated:(r.reviewReply?.comment||"").length>500,
+  comment_truncated:(r.comment||"").length>500};}
 // OpenGMB-style guardrails (MIT, patterns only): block mechanical mistakes in replies.
 export function replyGuardrails(text=""){const blocks=[];const t=String(text??"");
   if(/https?:\/\/|www\./i.test(t)||
@@ -151,3 +152,69 @@ export function replyGuardrails(text=""){const blocks=[];const t=String(text??""
   if(/#\w+/.test(t))blocks.push("hashtag");
   if(/\b(discounts?|coupons?|free offer)\b/i.test(t)||/%\s*off\b/i.test(t))blocks.push("offer");
   return blocks;}
+
+// --- Performance / keyword normalizers (dashboard P0) -----------------------
+// Google DailyMetric enum (Business Profile Performance API, verified against
+// Google docs 2027-01-01): impressions split desktop/mobile x maps/search.
+export const PERFORMANCE_METRICS = [
+  "BUSINESS_IMPRESSIONS_DESKTOP_MAPS", "BUSINESS_IMPRESSIONS_DESKTOP_SEARCH",
+  "BUSINESS_IMPRESSIONS_MOBILE_MAPS", "BUSINESS_IMPRESSIONS_MOBILE_SEARCH",
+  "CALL_CLICKS", "BUSINESS_DIRECTION_REQUESTS", "WEBSITE_CLICKS",
+];
+const IMPRESSION_METRICS = new Set(PERFORMANCE_METRICS.slice(0, 4));
+const numOr0 = v => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : 0; };
+/** Raw fetchMultiDailyMetricsTimeSeries JSON (or already-normalized demo
+ *  shape) -> {metrics:{impressions,call_clicks,direction_requests,
+ *  website_clicks}[,previous_week]}. Malformed/absent series -> null, never
+ *  fabricated zeros for a response we could not read. A metric Google omits
+ *  from an otherwise readable response counts as 0 for that period. */
+export function normalizePerformance(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  if (raw.metrics && typeof raw.metrics === "object") { // demo / pre-normalized
+    const m = raw.metrics;
+    if (!["impressions", "call_clicks", "direction_requests", "website_clicks"]
+      .some(k => Number.isFinite(Number(m[k])))) return null;
+    const out = { metrics: { impressions: numOr0(m.impressions), call_clicks: numOr0(m.call_clicks),
+      direction_requests: numOr0(m.direction_requests), website_clicks: numOr0(m.website_clicks) } };
+    if (raw.previous_week && typeof raw.previous_week === "object")
+      out.previous_week = normalizePerformance({ metrics: raw.previous_week })?.metrics || undefined;
+    return out;
+  }
+  const groups = raw.multiDailyMetricTimeSeries;
+  if (!Array.isArray(groups) || !groups.length) return null;
+  const metrics = { impressions: 0, call_clicks: 0, direction_requests: 0, website_clicks: 0 };
+  let seen = 0;
+  for (const g of groups) for (const s of (Array.isArray(g?.dailyMetricTimeSeries) ? g.dailyMetricTimeSeries : [])) {
+    const metric = s?.dailyMetric;
+    if (!PERFORMANCE_METRICS.includes(metric)) continue;
+    const values = s?.timeSeries?.datedValues;
+    if (!Array.isArray(values)) continue;
+    seen++;
+    const total = values.reduce((sum, d) => sum + numOr0(d?.value), 0);
+    if (IMPRESSION_METRICS.has(metric)) metrics.impressions += total;
+    else if (metric === "CALL_CLICKS") metrics.call_clicks += total;
+    else if (metric === "BUSINESS_DIRECTION_REQUESTS") metrics.direction_requests += total;
+    else if (metric === "WEBSITE_CLICKS") metrics.website_clicks += total;
+  }
+  return seen ? { metrics } : null;
+}
+/** Raw searchKeywordsCounts rows (or demo [{keyword,impressions}]) ->
+ *  [{keyword,impressions,below_threshold?}] sorted desc. Threshold rows
+ *  (Google hides low counts) keep impressions:null — never shown as 0. */
+export function normalizeKeywords(raw) {
+  if (!Array.isArray(raw)) return [];
+  const rows = [];
+  for (const r of raw) {
+    if (!r || typeof r !== "object") continue;
+    const keyword = String(r.keyword ?? r.searchKeyword ?? "").trim().slice(0, 200);
+    if (!keyword) continue;
+    if (r.insightsValue && typeof r.insightsValue === "object") {
+      if (r.insightsValue.value !== undefined && r.insightsValue.value !== null)
+        rows.push({ keyword, impressions: numOr0(r.insightsValue.value) });
+      else rows.push({ keyword, impressions: null, below_threshold: true,
+        ...(r.insightsValue.threshold ? { threshold: String(r.insightsValue.threshold).slice(0, 40) } : {}) });
+    } else if (Number.isFinite(Number(r.impressions)))
+      rows.push({ keyword, impressions: numOr0(r.impressions) });
+  }
+  return rows.sort((a, b) => (b.impressions ?? -1) - (a.impressions ?? -1));
+}

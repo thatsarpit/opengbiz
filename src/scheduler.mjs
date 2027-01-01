@@ -4,9 +4,18 @@
 import { isPublicHttpsUrl, isAccountLocation, redactSecrets, findUnsafeUrls } from "./security.mjs";
 export const POST_TYPES = ["STANDARD", "EVENT", "OFFER", "ALERT"];
 const CTA_TYPES = ["BOOK", "ORDER", "SHOP", "LEARN_MORE", "SIGN_UP", "CALL"];
+const POST_KEYS = new Set(["name","languageCode","summary","callToAction","media","topicType","alertType","event","offer"]);
+const ALERT_TYPES = ["ALERT_TYPE_UNSPECIFIED", "COVID_19"];
 export function validatePost(post) {
   const errors = [];
   if (!post || typeof post !== "object" || Array.isArray(post)) return ["post must be an object"];
+  // Unknown/server-managed fields (createTime, searchUrl, ...) are rejected:
+  // nothing may execute that the approval preview did not name.
+  for (const k of Object.keys(post)) if (!POST_KEYS.has(k)) errors.push(`post.${k} is not an allowed field`);
+  if (post.alertType !== undefined && !ALERT_TYPES.includes(post.alertType))
+    errors.push(`alertType must be ${ALERT_TYPES.join("/")}`);
+  if (post.languageCode !== undefined && !/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/.test(String(post.languageCode)))
+    errors.push("languageCode must be a BCP-47 language tag");
   if (JSON.stringify(post).length > 16384) errors.push("post payload over 16KB");
   if (!post.summary || String(post.summary).trim().length < 3) errors.push("summary required");
   if (String(post.summary || "").length > 1500) errors.push("summary over 1500 chars");
@@ -21,8 +30,10 @@ export function validatePost(post) {
   }
   if (post.media !== undefined) {
     if (!Array.isArray(post.media) || post.media.length > 10) errors.push("media must be an array of at most 10 items");
-    else for (const m of post.media)
+    else for (const m of post.media) {
       if (!isPublicHttpsUrl(m?.sourceUrl)) errors.push("every media sourceUrl must be a public https URL");
+      if (m?.mediaFormat !== undefined && m.mediaFormat !== "PHOTO") errors.push("post media mediaFormat must be PHOTO");
+    }
   }
   // Nested offer/event/cta/media URLs: no javascript:/data:/http:/private targets.
   for (const p of findUnsafeUrls(post)) errors.push(`${p} must be a public https URL`);
@@ -45,7 +56,7 @@ const MAX_ATTEMPTS = 3;
 // Google call, so overlapping cron invocations cannot double-publish. A claim
 // stuck >30 min (crashed isolate) becomes reclaimable. Transient Google
 // failures (429/5xx/network) requeue up to MAX_ATTEMPTS; others fail closed.
-export async function runScheduler(env, { clientFor, audit = async () => {} } = {}) {
+export async function runScheduler(env, { clientFor, audit = async () => {}, checkBinding = null } = {}) {
   const nowIso = new Date().toISOString();
   const stuckBefore = new Date(Date.now() - 30 * 60e3).toISOString();
   const { results } = await env.DB.prepare(
@@ -68,6 +79,8 @@ export async function runScheduler(env, { clientFor, audit = async () => {} } = 
       const post = JSON.parse(row.post_json);
       const errs = validatePost(post); // re-validate at publish time (defense in depth)
       if (errs.length) throw new Error(`queued post failed re-validation: ${errs.join("; ")}`);
+      // Binding may have tightened since queue time: re-check before publishing.
+      if (checkBinding) await checkBinding(row.client_id, row.account_location);
       const c = await clientFor(env, row.client_id);
       const res = await c.createPost(row.account_location, post);
       await env.DB.prepare("UPDATE gbp_scheduled_posts SET status='published',published_at=CURRENT_TIMESTAMP,result=? WHERE id=? AND status='publishing' AND claimed_at=?")

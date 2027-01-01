@@ -1,0 +1,60 @@
+name: Bug report
+description: Something broken (no secrets or client data, please)
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Never include secrets, tokens, client data, or real review content.
+        Redact logs before pasting.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Demo mode preferred where possible.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version / commit
+      placeholder: e.g. 2.6.0
+    validations:
+      required: true
+  - type: dropdown
+    id: deploy-type
+    attributes:
+      label: Deploy type
+      options:
+        - Local (wrangler dev)
+        - Demo only (dashboard-preview.html)
+        - Cloudflare (deployed Worker)
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Node / Wrangler versions
+      placeholder: e.g. Node 20.x, Wrangler 4.x
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted logs / error output
+      render: shell
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Safety check
+      options:
+        - label: This report contains no secrets, tokens, or client data
+          required: true

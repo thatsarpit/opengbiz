@@ -1,0 +1,32 @@
+name: Feature request
+description: A capability OpenGBiz should have
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do, and what blocks you today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed feature
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+  - type: dropdown
+    id: google-write
+    attributes:
+      label: Does it need a Google write?
+      description: All writes stay approval-gated — say how approval would work.
+      options:
+        - "No, read-only"
+        - "Yes, approval-gated write"
+        - "Not sure"
+    validations:
+      required: true

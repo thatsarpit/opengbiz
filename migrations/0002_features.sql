@@ -1,3 +1,5 @@
+-- Apply after 0001, before deploying code that uses scheduled posts / client voice.
+-- Idempotent (IF NOT EXISTS). See DEPLOY.md section 3.
 -- v2.2 features: scheduled posts queue + per-client reply voice/templates.
 CREATE TABLE IF NOT EXISTS gbp_scheduled_posts(
   id TEXT PRIMARY KEY, client_id TEXT NOT NULL, account_location TEXT NOT NULL,

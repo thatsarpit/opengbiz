@@ -1,3 +1,5 @@
+-- 0001: core tables (clients, approvals, events, audit). Apply first, before any Worker deploy.
+-- Idempotent (IF NOT EXISTS). See DEPLOY.md section 3.
 CREATE TABLE IF NOT EXISTS gbp_clients(
   id TEXT PRIMARY KEY, label TEXT, google_email TEXT,
   refresh_token_enc TEXT NOT NULL, revoked INTEGER DEFAULT 0,

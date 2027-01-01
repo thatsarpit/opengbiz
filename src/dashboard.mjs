@@ -42,7 +42,7 @@ const deltaHtml = (cur, prev) => {
 };
 const pill = (text, kind = "secondary") => `<span class="badge badge-${kind}">${esc(text)}</span>`;
 
-const CSS = `
+export const DASHBOARD_CSS = `
 :root{color-scheme:light;--bg:#fafafa;--surface:#fff;--surface2:#f4f4f5;--text:#09090b;
 --muted:#52525b;--border:#e4e4e7;--primary:#18181b;--on-primary:#fafafa;--ring:#a1a1aa;
 --amber:#b45309;--amber-bg:#fef3c7;--green:#15803d;--green-bg:#dcfce7;--red:#b91c1c;
@@ -58,7 +58,7 @@ const CSS = `
 --ring:#52525b;--amber:#fbbf24;--amber-bg:#451a03;--green:#4ade80;--green-bg:#052e16;
 --red:#f87171;--red-bg:#450a0a;--blue:#93c5fd;--blue-bg:#172554;--shadow:none}
 *{box-sizing:border-box}html{scroll-behavior:smooth}
-@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{transition:none!important}}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{transition:none!important;animation:none!important}}
 body{margin:0;background:var(--bg);color:var(--text);line-height:1.5;font-size:15px;
 font-family:ui-sans-system,system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
 -webkit-font-smoothing:antialiased}
@@ -150,6 +150,11 @@ border:1px solid var(--border);font-size:.8rem;background:var(--surface2);color:
 .checks{list-style:none;margin:0;padding:0;display:grid;gap:.45rem;font-size:.9rem}
 .empty{color:var(--muted);text-align:center;padding:1.5rem 1rem}
 footer{color:var(--muted);font-size:.82rem;border-top:1px solid var(--border);padding-top:1rem}
+.skeleton{border-radius:var(--radius);background:var(--surface2);min-height:5.5rem;animation:pulse 1.4s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.45}}
+.error-banner{border:1px solid transparent;background:var(--red-bg);color:var(--red);border-radius:var(--radius);padding:.75rem 1rem;display:flex;gap:.75rem;align-items:center;flex-wrap:wrap}
+select.input{min-width:12rem;max-width:100%}
+@media (pointer:coarse){.btn-sm{padding:.55rem .8rem}.nav a{padding:.6rem .7rem}}
 @media (max-width:56rem){.layout{grid-template-columns:1fr}
 .sidebar{position:static;height:auto;border-right:0;border-bottom:1px solid var(--border);padding:.875rem 1rem}
 .nav{flex-direction:row;overflow-x:auto;padding-bottom:.25rem}.nav a{white-space:nowrap}
@@ -443,7 +448,7 @@ export function dashboardHtml({ report = {}, audit = {}, drafts = {}, reviews = 
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="description" content="${esc(APP_NAME)} dashboard — ${esc(APP_TAGLINE)}">
-<title>Dashboard — ${esc(APP_NAME)}</title><style>${CSS}</style></head>
+<title>Dashboard — ${esc(APP_NAME)}</title><style>${DASHBOARD_CSS}</style></head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
 <div class="layout">

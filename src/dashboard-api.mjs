@@ -1,0 +1,956 @@
+// Authenticated read-only dashboard (P0): GET /app + /app.js,
+// POST /api/session/login|logout, GET /api/dashboard/*.
+//
+// Design (plan: opengbiz-dashboard-plan.md §4.1/4.2/4.7 P0):
+// - Separate DASHBOARD_BEARER_TOKEN (>=16 chars, must differ from the MCP and
+//   approval tokens; enforced, fail-closed 503). It is exchanged once for an
+//   HMAC-signed HttpOnly session cookie (8h, scope "viewer"); the token never
+//   touches JS storage and neither MCP nor approval token is accepted here.
+// - Read-only: no dashboard write endpoints in P0. Approvals stay on the
+//   existing human-held POST /approvals flow; there is no proposal store yet,
+//   so the approvals view reports the real active-approval count + recent
+//   approval_created audit rows and says exactly that — never a fake queue.
+// - No mock data, no google_email, no tokens, no raw Google payloads in any
+//   response. Empty database -> designed empty states, not sample numbers.
+// - Mutations (login/logout only) require x-opengbiz-csrf: 1 + same Origin;
+//   cookie is SameSite=Strict. CSP for /app: script-src 'self' (/app.js),
+//   connect-src 'self'; the public demo /dashboard CSP is unchanged.
+// - Client JS builds DOM with textContent only (no innerHTML anywhere).
+import { APP_NAME, APP_TAGLINE, VERSION } from "./config.mjs";
+import { DASHBOARD_CSS, esc } from "./dashboard.mjs";
+import { summarizeReviews, compactReview } from "./gbp.mjs";
+import { bulkDrafts } from "./templates.mjs";
+import { tokenAlerts } from "./onboarding.mjs";
+import { secretConfigured, timingSafeEqualStr, redactSecrets, isClientId,
+  isAccountLocation, isLocationName, createRateLimiter, signState, verifyState,
+  clampInt, parseCookies, sessionCookie, clearCookie, csrfOriginOk } from "./security.mjs";
+
+export const SESSION_COOKIE = "opengbiz_session";
+export const SESSION_MAX_AGE = 8 * 3600;
+const SEC_HEADERS = { "x-content-type-options": "nosniff", "referrer-policy": "no-referrer",
+  "cache-control": "no-store", "x-frame-options": "DENY" };
+export const APP_CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; " +
+  "connect-src 'self'; img-src data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+const json = (o, s = 200, extra = {}) => new Response(JSON.stringify(o),
+  { status: s, headers: { "content-type": "application/json", ...SEC_HEADERS, ...extra } });
+const htmlRes = (body, s = 200) => new Response(body,
+  { status: s, headers: { "content-type": "text/html;charset=utf-8", ...SEC_HEADERS,
+    "content-security-policy": APP_CSP } });
+const apiError = (code, message, status, retryable = false) =>
+  json({ error: { code, message, retryable } }, status);
+const envelope = (data, partialErrors = [], extra = {}) =>
+  json({ data, generated_at: new Date().toISOString(), partial_errors: partialErrors, ...extra });
+
+const limiters = {
+  authFail: createRateLimiter({ limit: 30, windowMs: 10 * 60e3 }),
+  dashboard: createRateLimiter({ limit: 120, windowMs: 60e3 }),
+};
+const clientIp = req => req.headers.get("cf-connecting-ip") || "unknown";
+
+export const dashboardConfigured = env => secretConfigured(env.DASHBOARD_BEARER_TOKEN) &&
+  env.DASHBOARD_BEARER_TOKEN !== env.MCP_BEARER_TOKEN &&
+  env.DASHBOARD_BEARER_TOKEN !== env.APPROVAL_BEARER_TOKEN;
+
+async function sessionOf(req, env, deps) {
+  const raw = parseCookies(req)[SESSION_COOKIE];
+  if (!raw) return null;
+  try {
+    const s = await verifyState(await deps.deriveBits(env, "gbp-dashboard-session-v1"), raw);
+    return s && s.scope === "viewer" ? s : null;
+  } catch { return null; } // bad encryption key etc: fail closed, generic 401/503 upstream
+}
+const partial = (section, e) => ({ section, code: e?.code || (e?.status ? `google_${e.status}` : "unavailable"),
+  message: redactSecrets(String(e?.message || "unavailable")).slice(0, 300),
+  retryable: !!e?.retryable || e?.status === 429 || e?.status >= 500 });
+function statusFor(e) {
+  if (e?.code === "unknown_client") return 404;
+  if (e?.code === "reconnect_required") return 409;
+  if (e?.code === "server_misconfigured" || e?.code === "token_decrypt_failed") return 503;
+  if (e?.status === 429) return 429;
+  if (String(e?.code || "").startsWith("invalid") || e?.code === "missing_location") return 400;
+  return 502;
+}
+const fail = e => apiError(partial("request", e).code, partial("request", e).message,
+  statusFor(e), partial("request", e).retryable);
+
+async function readBody(req, maxBytes = 4096) {
+  const raw = await req.text();
+  if (raw.length > maxBytes) { const e = new Error("body too large"); e.code = "payload_too_large"; throw e; }
+  try { return JSON.parse(raw || "{}"); }
+  catch { const e = new Error("request body must be valid JSON"); e.code = "invalid_json"; throw e; }
+}
+
+// --- D1 reads (zero Google calls, no google_email selected) -----------------
+async function clientRows(env) {
+  const { results } = await env.DB.prepare(
+    "SELECT id,label,created_at,revoked FROM gbp_clients ORDER BY label,id").all();
+  return results || [];
+}
+const publicClient = (deps, env, r) => ({ id: r.id, label: r.label, revoked: !!r.revoked,
+  ...deps.tokenStatus(env, r), snapshot: null }); // snapshots are P2; null = not measured, never invented
+async function activeApprovals(env) {
+  const row = await env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM gbp_approvals WHERE used=0 AND expires_at>?")
+    .bind(new Date().toISOString()).first();
+  return Number(row?.n || 0);
+}
+async function auditPage(env, { clientId = null, cursor = null, limit = 50, tool = null } = {}) {
+  const { results } = await env.DB.prepare(
+    `SELECT id,client_id,tool,detail,created_at FROM gbp_audit_log
+     WHERE (? IS NULL OR client_id=?) AND (? IS NULL OR tool=?) AND (? IS NULL OR id<?)
+     ORDER BY id DESC LIMIT ?`)
+    .bind(clientId, clientId, tool, tool, cursor, cursor, limit).all();
+  const entries = (results || []).map(r => ({ id: r.id, client_id: r.client_id, tool: r.tool,
+    detail: redactSecrets(String(r.detail || "")).slice(0, 300), created_at: r.created_at }));
+  return { entries, next_cursor: entries.length === limit ? entries[entries.length - 1].id : null };
+}
+async function requireClient(env, id) {
+  if (id === "demo") { const e = new Error("demo data lives on the public /dashboard, never in /app");
+    e.code = "invalid_argument"; e.statusOverride = 400; throw e; }
+  if (!isClientId(id)) { const e = new Error("client id must be a lowercase slug");
+    e.code = "invalid_argument"; throw e; }
+  const row = await env.DB.prepare(
+    "SELECT id,label,created_at,revoked FROM gbp_clients WHERE id=?").bind(id).first();
+  if (!row || row.revoked) { const e = new Error(`unknown/revoked client ${id}`);
+    e.code = "unknown_client"; throw e; }
+  return row;
+}
+
+// --- API handlers ------------------------------------------------------------
+async function api(req, env, deps, url) {
+  const path = url.pathname;
+  const seg = path.split("/").filter(Boolean); // api, dashboard, ...
+  if (req.method !== "GET")
+    return apiError("method_not_allowed", "dashboard API is read-only in P0 (GET only)", 405);
+
+  if (path === "/api/dashboard/bootstrap" || path === "/api/dashboard/health") {
+    const rows = await clientRows(env);
+    const clients = rows.map(r => publicClient(deps, env, r));
+    const alerts = tokenAlerts(rows.filter(r => !r.revoked)
+      .map(r => ({ id: r.id, label: r.label, ...deps.tokenStatus(env, r) })));
+    const approvals = await activeApprovals(env).catch(() => null);
+    if (path.endsWith("/health"))
+      return envelope({ ok: true, service: "gbp-api", app: APP_NAME, version: VERSION,
+        time: new Date().toISOString(), clients, token_alerts: alerts,
+        active_approvals: approvals, snapshots_stale: null,
+        note: "Per-client rating/unreplied snapshots are not stored yet (P2); open a client for live numbers." });
+    return envelope({ version: VERSION, app: APP_NAME,
+      health: { ok: true, time: new Date().toISOString() },
+      clients, token_alerts: alerts, active_approvals: approvals });
+  }
+  if (path === "/api/dashboard/approvals") {
+    const [count, recent] = await Promise.all([
+      activeApprovals(env).catch(() => null),
+      auditPage(env, { tool: "approval_created", limit: 20 }).catch(() => ({ entries: [] }))]);
+    return envelope({ read_only: true, active_approvals: count,
+      recent_approval_events: recent.entries,
+      note: "Approvals are exact-payload hashes (single-use, 15-minute expiry) created with the " +
+        "human-held approval token via POST /approvals. There is no proposal store yet, so pending " +
+        "payloads cannot be listed, edited or approved here — this view never invents a queue." });
+  }
+  if (path === "/api/dashboard/audit") {
+    const clientId = url.searchParams.get("client_id") || null;
+    if (clientId && !isClientId(clientId))
+      return apiError("invalid_argument", "client_id must be a lowercase slug", 400);
+    const limit = clampInt(url.searchParams.get("limit"), 50, 1, 100);
+    const cursorRaw = url.searchParams.get("cursor");
+    const cursor = cursorRaw === null ? null : clampInt(cursorRaw, 0, 0, Number.MAX_SAFE_INTEGER) || null;
+    return envelope(await auditPage(env, { clientId, cursor, limit }));
+  }
+  if (seg[2] === "clients" && seg[3]) {
+    const id = decodeURIComponent(seg[3]);
+    let row;
+    try { row = await requireClient(env, id); }
+    catch (e) { return e.statusOverride ? apiError(e.code, e.message, e.statusOverride) : fail(e); }
+    const sub = seg[4] || "";
+    if (!sub) { // client detail + live account/location discovery
+      const partialErrors = [];
+      let accounts = [], locations = [];
+      try {
+        const raw = await deps.callTool(env, "gbp_list_accounts", { client_id: id });
+        accounts = (Array.isArray(raw) ? raw : []).slice(0, 10)
+          .map(a => ({ name: a.name, accountName: a.accountName || null }));
+      } catch (e) { partialErrors.push(partial("accounts", e)); }
+      for (const acct of accounts.slice(0, 5)) {
+        try {
+          const locs = await deps.callTool(env, "gbp_list_locations",
+            { client_id: id, account: acct.name });
+          for (const l of (Array.isArray(locs) ? locs : []))
+            if (isLocationName(l.name)) locations.push({ name: l.name, title: l.title || l.name,
+              account: acct.name, account_location: `${acct.name}/${l.name}` });
+        } catch (e) { partialErrors.push(partial("locations", e)); }
+      }
+      return envelope({ client: publicClient(deps, env, row), accounts, locations }, partialErrors);
+    }
+    if (sub === "overview") {
+      const al = url.searchParams.get("account_location") || "";
+      const loc = url.searchParams.get("location") || "";
+      const days = clampInt(url.searchParams.get("days"), 7, 1, 90);
+      if (!isAccountLocation(al))
+        return apiError("invalid_argument", "account_location must be accounts/{id}/locations/{id}", 400);
+      if (loc && !isLocationName(loc))
+        return apiError("invalid_argument", "location must be locations/{id}", 400);
+      const account = al.split("/").slice(0, 2).join("/");
+      const end = new Date(), start = new Date(end - (days - 1) * 864e5);
+      const isoDay = d => d.toISOString().slice(0, 10);
+      const [reportR, auditR] = await Promise.allSettled([
+        deps.callTool(env, "gbp_weekly_report",
+          { client_id: id, account_location: al, location: loc || undefined,
+            label: row.label || id, days, start: isoDay(start), end: isoDay(end) }),
+        deps.callTool(env, "gbp_profile_audit",
+          { client_id: id, account_location: al, location: loc || undefined, account })]);
+      const partialErrors = [];
+      if (reportR.status === "rejected") partialErrors.push(partial("report", reportR.reason));
+      if (auditR.status === "rejected") partialErrors.push(partial("audit", auditR.reason));
+      if (reportR.status === "rejected" && auditR.status === "rejected") return fail(reportR.reason);
+      const report = reportR.status === "fulfilled" ? reportR.value : null;
+      if (loc && report && !report.performance)
+        partialErrors.push({ section: "performance", code: "unavailable", retryable: true,
+          message: "Google returned no performance series for this period" });
+      return envelope({ client: { id: row.id, label: row.label }, report,
+        audit: auditR.status === "fulfilled" ? auditR.value : null,
+        truncated: !!report?.truncated }, partialErrors);
+    }
+    if (sub === "reviews") {
+      const al = url.searchParams.get("account_location") || "";
+      if (!isAccountLocation(al))
+        return apiError("invalid_argument", "account_location must be accounts/{id}/locations/{id}", 400);
+      const filter = url.searchParams.get("filter") || "all";
+      if (!["all", "unreplied", "low", "replied"].includes(filter))
+        return apiError("invalid_argument", "filter must be all|unreplied|low|replied", 400);
+      const q = (url.searchParams.get("q") || "").trim().toLowerCase().slice(0, 120);
+      const offset = clampInt(url.searchParams.get("offset"), 0, 0, 100000);
+      const limit = clampInt(url.searchParams.get("limit"), 20, 1, 50);
+      try {
+        const c = await deps.clientFor(env, id);
+        const all = await c.listReviews(al);
+        const summary = summarizeReviews(all);
+        let rows = all.map(compactReview);
+        if (filter === "unreplied") rows = rows.filter(r => !r.replied);
+        else if (filter === "replied") rows = rows.filter(r => r.replied);
+        else if (filter === "low") rows = rows.filter(r => !r.replied && (r.stars ?? 9) <= 3);
+        if (q) rows = rows.filter(r =>
+          `${r.reviewer || ""} ${r.comment || ""}`.toLowerCase().includes(q));
+        rows.sort((a, b) => (a.replied - b.replied) || ((a.stars ?? 9) - (b.stars ?? 9)) ||
+          String(b.created_at || "").localeCompare(String(a.created_at || "")));
+        const voice = await deps.savedVoice(env, id);
+        const drafts = bulkDrafts(all, voice, { limit: 50 });
+        const draftById = new Map(drafts.drafts.map(d => [d.review_id, d]));
+        const page = rows.slice(offset, offset + limit)
+          .map(r => ({ ...r, draft: draftById.get(r.review_id) || null }));
+        return envelope({ summary, total_matching: rows.length, offset, limit,
+          next_offset: offset + limit < rows.length ? offset + limit : null,
+          truncated: !!all.truncated, reviews: page,
+          drafts: { count: drafts.count, total_unreplied: drafts.total_unreplied } },
+          [], { truncated: !!all.truncated });
+      } catch (e) { return fail(e); }
+    }
+    if (sub === "onboarding") {
+      const al = url.searchParams.get("account_location") || undefined;
+      const account = url.searchParams.get("account") || undefined;
+      if (al && !isAccountLocation(al))
+        return apiError("invalid_argument", "account_location invalid", 400);
+      try { return envelope(await deps.callTool(env, "gbp_onboarding_status",
+        { client_id: id, account_location: al, account })); }
+      catch (e) { return fail(e); }
+    }
+    if (sub === "scheduled-posts") {
+      const status = url.searchParams.get("status") || undefined;
+      try { return envelope(await deps.callTool(env, "gbp_list_scheduled_posts",
+        { client_id: id, status })); }
+      catch (e) { return fail(e); }
+    }
+  }
+  return apiError("not_found", "unknown dashboard endpoint", 404);
+}
+
+// --- Live app shell + login (SSR skeleton; data loads from /api/dashboard/*) -
+const SECTIONS = [["overview", "Overview"], ["reviews", "Reviews"], ["approvals", "Approvals"],
+  ["clients", "Clients"], ["report", "Weekly report"], ["onboarding", "Onboarding"],
+  ["scheduled", "Scheduled posts"], ["health", "Health"], ["audit", "Audit log"]];
+const skeleton = n => `<div class="grid kpis" aria-hidden="true">${'<div class="skeleton"></div>'.repeat(n)}</div>`;
+function shell(title, main) {
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>${esc(title)} — ${esc(APP_NAME)}</title><style>${DASHBOARD_CSS}</style></head>
+<body><a class="skip" href="#main">Skip to content</a>${main}
+<script src="/app.js" defer></script></body></html>`;
+}
+export function loginHtml() {
+  return shell("Sign in", `<main id="main" style="max-width:26rem;margin:8vh auto;padding:0 1rem">
+  <div class="brand" style="margin-bottom:1.25rem"><span class="logo" aria-hidden="true">OG</span>
+    <span>${esc(APP_NAME)}<small>Live dashboard · read-only</small></span></div>
+  <div class="card">
+    <h1 style="font-size:1.25rem;letter-spacing:-.02em;margin:.25rem 0 .5rem">Sign in</h1>
+    <p class="muted small">Enter the dashboard token (<code>DASHBOARD_BEARER_TOKEN</code>). It is
+    exchanged for an 8-hour HttpOnly session cookie and never stored in this browser.
+    The MCP and approval tokens do not work here.</p>
+    <form id="login-form" method="post" action="/api/session/login">
+      <label for="login-token" style="font-weight:600;font-size:.9rem">Dashboard token</label>
+      <input class="input" id="login-token" name="token" type="password" required
+        autocomplete="current-password" style="width:100%;margin:.4rem 0 .9rem">
+      <button type="submit" class="btn" id="login-btn" style="width:100%;justify-content:center">Open live dashboard</button>
+      <p class="small" id="login-error" role="alert" hidden></p>
+    </form>
+    <p class="muted small" style="margin-bottom:0">Just looking? The public
+    <a href="/dashboard">demo dashboard</a> shows sample data, clearly labelled.</p>
+  </div></main>`);
+}
+export function liveAppHtml() {
+  const nav = SECTIONS.map(([id, label]) =>
+    `<a href="#${id}">${label}${id === "approvals"
+      ? ' <span class="badge badge-amber count" data-pending-count>–</span>' : ""}</a>`).join("");
+  const section = (id, title, desc, body) => `<section id="${id}" aria-labelledby="${id}-h">
+    <div class="section-head"><h2 id="${id}-h" tabindex="-1">${title}</h2><p>${desc}</p></div>
+    <div data-body="${id}" aria-busy="true">${body}</div></section>`;
+  return shell("Live dashboard", `<div class="layout">
+  <aside class="sidebar">
+    <div class="brand"><span class="logo" aria-hidden="true">OG</span>
+      <span>${esc(APP_NAME)}<small>Google Business Profile, approval-gated</small></span></div>
+    <nav class="nav" aria-label="Dashboard sections">${nav}</nav>
+    <div class="side-foot"><span>v${esc(VERSION)} · live, read-only (P0)</span>
+      <span><a href="/dashboard">Public demo</a> · <a href="/docs">API / MCP docs</a></span>
+      <span>Not affiliated with Google.</span></div>
+  </aside>
+  <main id="main">
+    <div class="topbar"><h1>Dashboard</h1><span class="badge badge-green">Live</span>
+      <span class="badge badge-outline">Read-only</span><span class="spacer"></span>
+      <button type="button" class="btn btn-outline btn-sm" id="refresh-btn">Refresh</button>
+      <button type="button" class="btn btn-outline btn-sm" id="theme-toggle" aria-pressed="false">Dark mode</button>
+      <button type="button" class="btn btn-ghost btn-sm" id="logout-btn">Sign out</button>
+      <p class="sub">Real connected-client data. Nothing here writes to Google — replies and posts
+      still need exact-payload human approval. <span id="updated" role="status"></span>
+      <span class="badge badge-amber" id="stale-pill" hidden>May be out of date — refresh</span></p>
+    </div>
+    <div class="toolbar">
+      <label for="client-select" style="font-weight:600;font-size:.9rem">Client</label>
+      <select class="input" id="client-select"><option value="">Loading clients…</option></select>
+      <label for="location-select" style="font-weight:600;font-size:.9rem">Location</label>
+      <select class="input" id="location-select"><option value="">Select a client first</option></select>
+    </div>
+    <p class="sr-only" id="live" role="status" aria-live="polite"></p>
+    ${section("overview", "Overview", "Rating, unreplied reviews, profile completeness — live from Google", skeleton(5))}
+    ${section("reviews", "Reviews inbox", "Drafts are suggestions; a human approves exact text before anything posts",
+      `<div class="toolbar" role="group" aria-label="Filter reviews">
+        ${[["all", "All"], ["unreplied", "Unreplied"], ["low", "Low-star first"], ["replied", "Replied"]]
+          .map(([v, l], i) => `<button type="button" class="btn btn-outline btn-sm" data-filter="${v}" aria-pressed="${i === 0}">${l}</button>`).join("")}
+        <label class="sr-only" for="review-search">Search reviews</label>
+        <input class="input" id="review-search" type="search" placeholder="Search reviewer or text…" autocomplete="off">
+        <span class="muted small" id="reviews-shown" role="status"></span></div>
+       <div data-reviews-list aria-busy="true">${skeleton(3)}</div>`)}
+    ${section("approvals", "Approval queue", "Exact-payload, single-use, 15-minute approvals — managed outside this read-only view", skeleton(1))}
+    ${section("clients", "Clients", "Every connected business; ratings load per client (no stored snapshots yet)", skeleton(1))}
+    ${section("report", "Weekly report", "7-day summary · copy it anywhere — delivery is up to you", skeleton(2))}
+    ${section("onboarding", "Onboarding", "Connection checklist for the selected client", skeleton(1))}
+    ${section("scheduled", "Scheduled posts", "Approved at queue time, published by cron", skeleton(1))}
+    ${section("health", "Health", "Worker, token expiry alerts and active approvals", skeleton(2))}
+    ${section("audit", "Audit log", "Recent tool activity (redacted, newest first)", skeleton(1))}
+    <footer>${esc(APP_NAME)} — ${esc(APP_TAGLINE)} Every reply, post and profile edit is approved
+    by a person before it goes live. Not affiliated with Google.</footer>
+  </main></div>`);
+}
+
+export const APP_JS = `// OpenGBiz live dashboard client. Same-origin fetch only; session is an
+// HttpOnly cookie, so no token ever reaches this script or storage (theme
+// preference aside). All API data is rendered via textContent/createElement.
+(function () {
+"use strict";
+var root = document.documentElement;
+function store(v) { try { if (v) localStorage.setItem("opengbiz-theme", v);
+  else return localStorage.getItem("opengbiz-theme"); } catch (e) { return null; } }
+var saved = store();
+if (saved === "dark" || saved === "light") root.setAttribute("data-theme", saved);
+function isDark() { var t = root.getAttribute("data-theme");
+  return t ? t === "dark" : !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches); }
+var toggle = document.getElementById("theme-toggle");
+function syncToggle() { if (toggle) { toggle.setAttribute("aria-pressed", String(isDark()));
+  toggle.textContent = isDark() ? "Light mode" : "Dark mode"; } }
+if (toggle) toggle.addEventListener("click", function () {
+  var next = isDark() ? "light" : "dark"; root.setAttribute("data-theme", next); store(next); syncToggle(); });
+syncToggle();
+
+function h(tag, cls, text) { var el = document.createElement(tag);
+  if (cls) el.className = cls; if (text !== undefined && text !== null) el.textContent = String(text);
+  return el; }
+function clear(el) { while (el && el.firstChild) el.removeChild(el.firstChild); }
+var live = document.getElementById("live");
+function announce(msg) { if (live) live.textContent = msg; }
+function fmt(n) { return Number(n || 0).toLocaleString("en-IN"); }
+function relTime(iso) { var t = Date.parse(iso || ""); if (!isFinite(t)) return "";
+  var d = Math.floor((Date.now() - t) / 864e5);
+  return d <= 0 ? "today" : d === 1 ? "1 day ago" : d < 30 ? d + " days ago" : Math.floor(d / 30) + " mo ago"; }
+function stars(n) { var s = Math.max(0, Math.min(5, Math.round(Number(n) || 0)));
+  var el = h("span", "stars"); el.setAttribute("role", "img");
+  el.setAttribute("aria-label", s + " out of 5 stars");
+  var inner = h("span", null, "★★★★★".slice(0, s) + "☆☆☆☆☆".slice(0, 5 - s));
+  inner.setAttribute("aria-hidden", "true"); el.appendChild(inner); return el; }
+function pill(text, kind) { return h("span", "badge badge-" + (kind || "secondary"), text); }
+function emptyCard(text) { return h("div", "card empty", text); }
+function errorCard(message, retry) {
+  var box = h("div", "error-banner"); box.setAttribute("role", "alert");
+  box.appendChild(h("span", null, message));
+  if (retry) { var b = h("button", "btn btn-outline btn-sm", "Retry"); b.type = "button";
+    b.addEventListener("click", retry); box.appendChild(b); }
+  return box;
+}
+function partialNote(errors) {
+  if (!errors || !errors.length) return null;
+  var box = h("div", "banner"); box.setAttribute("role", "note");
+  box.appendChild(h("strong", null, "Partly unavailable"));
+  box.appendChild(h("span", null, errors.map(function (e) {
+    return e.section + ": " + e.message; }).join(" · ") +
+    " — shown sections are live; missing ones are marked unavailable, never zero-filled."));
+  return box;
+}
+async function api(path) {
+  var r = await fetch(path, { headers: { accept: "application/json" }, credentials: "same-origin" });
+  var j = null; try { j = await r.json(); } catch (e) { /* handled below */ }
+  if (r.status === 401) { window.location.reload(); throw new Error("Session expired — sign in again."); }
+  if (!r.ok) throw new Error((j && j.error && j.error.message) || ("Request failed (" + r.status + ")"));
+  return j;
+}
+async function post(path, body) {
+  var r = await fetch(path, { method: "POST", credentials: "same-origin",
+    headers: { "content-type": "application/json", "x-opengbiz-csrf": "1" },
+    body: JSON.stringify(body || {}) });
+  var j = null; try { j = await r.json(); } catch (e) { /* handled below */ }
+  if (!r.ok) throw new Error((j && j.error && j.error.message) || ("Request failed (" + r.status + ")"));
+  return j;
+}
+
+// --- Login page -------------------------------------------------------------
+var loginForm = document.getElementById("login-form");
+if (loginForm) {
+  loginForm.addEventListener("submit", async function (ev) {
+    ev.preventDefault();
+    var btn = document.getElementById("login-btn"), err = document.getElementById("login-error");
+    var token = document.getElementById("login-token").value;
+    btn.disabled = true; err.hidden = true;
+    try { await post("/api/session/login", { token: token }); window.location.assign("/app"); }
+    catch (e) { err.textContent = e.message; err.hidden = false; btn.disabled = false; }
+  });
+  return;
+}
+
+// --- Live app ---------------------------------------------------------------
+var state = { clients: [], clientId: "", locations: [], location: null,
+  filter: "all", q: "", loadedAt: 0, overview: null };
+var body = function (id) { return document.querySelector('[data-body="' + id + '"]'); };
+function setBusy(id, busy) { var el = body(id); if (el) el.setAttribute("aria-busy", String(busy)); }
+function markUpdated() { state.loadedAt = Date.now();
+  var u = document.getElementById("updated");
+  if (u) u.textContent = "Updated " + new Date(state.loadedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) + ".";
+  var pillEl = document.getElementById("stale-pill"); if (pillEl) pillEl.hidden = true; }
+setInterval(function () { var pillEl = document.getElementById("stale-pill");
+  if (pillEl && state.loadedAt && Date.now() - state.loadedAt > 10 * 60e3) pillEl.hidden = false; }, 30000);
+
+function kpi(label, value, hint) { var card = h("div", "card kpi");
+  card.appendChild(h("div", "label", label)); card.appendChild(h("div", "value", value));
+  if (hint) { var hintEl = h("div", "hint");
+    if (typeof hint === "string") hintEl.textContent = hint; else hintEl.appendChild(hint);
+    card.appendChild(hintEl); }
+  return card; }
+function delta(cur, prev) { if (!prev) return "this period";
+  var pct = Math.round(((Number(cur) - Number(prev)) / Number(prev)) * 100);
+  return (pct > 0 ? "+" : "") + pct + "% vs prev. period"; }
+
+function renderClients(data) {
+  var el = body("clients"); clear(el); setBusy("clients", false);
+  if (!data.clients.length) { el.appendChild(emptyCard(
+    "No clients connected yet. Mint a signed connect link (POST /connect-link, approval token) and send it to the business.")); return; }
+  var wrap = h("div", "card table-wrap"); wrap.tabIndex = 0;
+  wrap.setAttribute("role", "region"); wrap.setAttribute("aria-label", "Clients table");
+  var table = h("table"), cap = h("caption", "sr-only", "Connected clients and their status");
+  table.appendChild(cap);
+  var thead = h("thead"), htr = h("tr");
+  ["Business", "Status", "Token", "Rating / unreplied"].forEach(function (t) {
+    var th = h("th", null, t); th.scope = "col"; htr.appendChild(th); });
+  thead.appendChild(htr); table.appendChild(thead);
+  var tbody = h("tbody");
+  data.clients.forEach(function (c) {
+    var tr = h("tr"), td1 = h("td");
+    td1.appendChild(h("strong", null, c.label || c.id));
+    td1.appendChild(h("br")); td1.appendChild(h("code", null, c.id)); tr.appendChild(td1);
+    var td2 = h("td"); td2.appendChild(c.revoked ? pill("Revoked", "red")
+      : c.token_warning && /reconnect_soon/.test(c.token_warning) ? pill("Token expiring", "amber")
+      : pill("Connected", "green")); tr.appendChild(td2);
+    tr.appendChild(h("td", null, c.app_status === "testing"
+      ? "Testing app" + (c.hours_until_expiry !== null && c.hours_until_expiry !== undefined
+          ? " · expires in ~" + c.hours_until_expiry + "h" : "")
+      : "Production"));
+    tr.appendChild(h("td", "muted", "Open client for live numbers"));
+    tbody.appendChild(tr);
+  });
+  table.appendChild(tbody); wrap.appendChild(table); el.appendChild(wrap);
+}
+function renderHealth(data) {
+  var el = body("health"); clear(el); setBusy("health", false);
+  var grid = h("div", "grid kpis");
+  grid.appendChild(kpi("Worker", data.ok ? "OK" : "Down", "v" + data.version + " · " + relTime(data.time)));
+  grid.appendChild(kpi("Clients", fmt(data.clients.length),
+    fmt(data.clients.filter(function (c) { return !c.revoked; }).length) + " connected"));
+  grid.appendChild(kpi("Active approvals", data.active_approvals === null ? "—" : fmt(data.active_approvals),
+    "single-use, 15-min expiry"));
+  grid.appendChild(kpi("Token alerts", fmt(data.token_alerts.length),
+    data.token_alerts.length ? "see below" : "none"));
+  el.appendChild(grid);
+  if (data.token_alerts.length) {
+    var card = h("div", "card"); card.style.marginTop = "1rem";
+    card.appendChild(h("h3", null, "Token alerts")).style.cssText = "margin-top:0;font-size:.95rem";
+    var ul = h("ul", "checks");
+    data.token_alerts.forEach(function (a) { var li = h("li");
+      li.appendChild(h("strong", null, a.label || a.client_id));
+      li.appendChild(document.createTextNode(" — " + a.action)); ul.appendChild(li); });
+    card.appendChild(ul); el.appendChild(card);
+  }
+  if (data.note) { var p = h("p", "muted small", data.note); el.appendChild(p); }
+}
+function renderApprovals(data) {
+  var el = body("approvals"); clear(el); setBusy("approvals", false);
+  document.querySelectorAll("[data-pending-count]").forEach(function (n) {
+    n.textContent = data.active_approvals === null ? "–" : String(data.active_approvals); });
+  var banner = h("div", "banner");
+  banner.appendChild(h("strong", null, "Read-only"));
+  banner.appendChild(h("span", null, data.note)); el.appendChild(banner);
+  var grid = h("div", "grid kpis");
+  grid.appendChild(kpi("Active approvals", data.active_approvals === null ? "Unavailable" : fmt(data.active_approvals),
+    "minted, unused, unexpired"));
+  el.appendChild(grid);
+  var card = h("div", "card"); card.style.marginTop = "1rem";
+  var title = h("h3", null, "Recent approval events"); title.style.cssText = "margin-top:0;font-size:.95rem";
+  card.appendChild(title);
+  if (!data.recent_approval_events.length)
+    card.appendChild(h("p", "muted small", "No approvals created yet. Queue is clear."));
+  else { var ul = h("ul", "checks");
+    data.recent_approval_events.forEach(function (e) {
+      ul.appendChild(h("li", null, (e.client_id || "—") + " · " + e.detail + " · " + relTime(e.created_at))); });
+    card.appendChild(ul); }
+  el.appendChild(card);
+}
+function renderAudit(data) {
+  var el = body("audit"); clear(el); setBusy("audit", false);
+  if (!data.entries.length) { el.appendChild(emptyCard("No audit entries yet.")); return; }
+  var wrap = h("div", "card table-wrap"); wrap.tabIndex = 0;
+  wrap.setAttribute("role", "region"); wrap.setAttribute("aria-label", "Audit log table");
+  var table = h("table"); table.appendChild(h("caption", "sr-only", "Recent audit log entries"));
+  var thead = h("thead"), htr = h("tr");
+  ["When", "Client", "Tool", "Detail"].forEach(function (t) {
+    var th = h("th", null, t); th.scope = "col"; htr.appendChild(th); });
+  thead.appendChild(htr); table.appendChild(thead);
+  var tbody = h("tbody");
+  data.entries.forEach(function (e) { var tr = h("tr");
+    tr.appendChild(h("td", null, relTime(e.created_at) || e.created_at || ""));
+    tr.appendChild(h("td", null, e.client_id || "—"));
+    var td = h("td"); td.appendChild(h("code", null, e.tool || "")); tr.appendChild(td);
+    tr.appendChild(h("td", null, e.detail || "")); tbody.appendChild(tr); });
+  table.appendChild(tbody); wrap.appendChild(table); el.appendChild(wrap);
+}
+function needClient(id, what) { var el = body(id); clear(el); setBusy(id, false);
+  el.appendChild(emptyCard(state.clients.length
+    ? "Select a client and location above to load " + what + "."
+    : "No clients connected yet — connect a business first, then " + what + " will load here.")); }
+
+function renderOverview(res) {
+  var el = body("overview"); clear(el); setBusy("overview", false);
+  var note = partialNote(res.partial_errors); if (note) el.appendChild(note);
+  var report = res.data.report, audit = res.data.audit, s = (report && report.summary) || {};
+  var grid = h("div", "grid kpis");
+  var ratingHint = h("span"); ratingHint.appendChild(stars(s.averageRating));
+  ratingHint.appendChild(document.createTextNode(" · " + fmt(s.total) + " reviews" +
+    (res.data.truncated ? " (capped scan)" : "")));
+  grid.appendChild(report ? kpi("Average rating", s.total ? String(s.averageRating) : "—", ratingHint)
+    : kpi("Average rating", "Unavailable", "report failed — retry"));
+  grid.appendChild(report ? kpi("Unreplied reviews", fmt(s.unreplied),
+    fmt(s.lowStarUnreplied) + " low-star (1–3★) need a reply first")
+    : kpi("Unreplied reviews", "Unavailable", "report failed — retry"));
+  grid.appendChild(audit ? kpi("Profile completeness", audit.score + "/100",
+    (audit.grade || "") + " · " + (audit.missing || []).length + " gaps to fix")
+    : kpi("Profile completeness", "Unavailable", "audit failed — not a zero score"));
+  grid.appendChild(report ? kpi("New reviews", fmt(report.new_reviews && report.new_reviews.count),
+    "avg " + ((report.new_reviews && report.new_reviews.averageRating) || "—") + "★ this period")
+    : kpi("New reviews", "Unavailable", "report failed — retry"));
+  var perf = report && report.performance && report.performance.metrics;
+  var prev = report && report.performance && report.performance.previous_week;
+  grid.appendChild(perf ? kpi("Impressions", fmt(perf.impressions), delta(perf.impressions, prev && prev.impressions))
+    : kpi("Impressions", "Unavailable", "performance data not returned for this period"));
+  el.appendChild(grid);
+  if (audit && audit.missing && audit.missing.length) {
+    var card = h("div", "card"); card.style.marginTop = "1rem";
+    var t = h("h3", null, "Profile completeness gaps"); t.style.cssText = "margin-top:0;font-size:.95rem";
+    card.appendChild(t);
+    var barRow = h("div", "row"); barRow.style.marginBottom = ".75rem";
+    var bar = h("span", "bar"); bar.setAttribute("role", "progressbar");
+    bar.setAttribute("aria-label", "Profile completeness score");
+    bar.setAttribute("aria-valuemin", "0"); bar.setAttribute("aria-valuemax", "100");
+    bar.setAttribute("aria-valuenow", String(Math.max(0, Math.min(100, audit.score))));
+    var fill = h("i"); fill.style.width = Math.max(0, Math.min(100, audit.score)) + "%";
+    bar.appendChild(fill); barRow.appendChild(bar);
+    barRow.appendChild(h("strong", null, audit.score + "/100")); card.appendChild(barRow);
+    var ul = h("ul", "checks");
+    audit.missing.forEach(function (m) { var li = h("li");
+      li.appendChild(h("code", null, m.id));
+      li.appendChild(document.createTextNode(" — " + m.fix)); ul.appendChild(li); });
+    card.appendChild(ul); el.appendChild(card);
+  } else if (audit) {
+    var ok = h("div", "card"); ok.style.marginTop = "1rem";
+    ok.appendChild(h("p", "muted small", "No profile gaps found. Profile looks complete."));
+    el.appendChild(ok);
+  }
+  renderReport(res);
+}
+function renderReport(res) {
+  var el = body("report"); clear(el); setBusy("report", false);
+  var report = res.data.report;
+  if (!report) { el.appendChild(errorCard("Weekly report unavailable for this client.", loadClientData)); return; }
+  var perf = report.performance && report.performance.metrics;
+  var prev = report.performance && report.performance.previous_week;
+  if (perf) { var grid = h("div", "grid kpis"); grid.style.marginBottom = "1rem";
+    [["Impressions", "impressions"], ["Call clicks", "call_clicks"],
+     ["Direction requests", "direction_requests"], ["Website clicks", "website_clicks"]]
+     .forEach(function (pair) { grid.appendChild(kpi(pair[0], fmt(perf[pair[1]]),
+       delta(perf[pair[1]], prev && prev[pair[1]]))); });
+    el.appendChild(grid);
+  } else el.appendChild(partialNote([{ section: "performance",
+    message: "Google returned no performance series for this period" }]));
+  var cols = h("div", "grid");
+  cols.style.gridTemplateColumns = "repeat(auto-fit,minmax(16rem,1fr))";
+  var card = h("div", "card"), head = h("div", "row");
+  head.style.justifyContent = "space-between"; head.style.marginBottom = ".625rem";
+  var t = h("h3", null, "Report text"); t.style.cssText = "margin:0;font-size:.95rem";
+  head.appendChild(t);
+  var copyBtn = h("button", "btn btn-outline btn-sm", "Copy report"); copyBtn.type = "button";
+  copyBtn.addEventListener("click", function () { copyText(report.text || "", copyBtn); });
+  head.appendChild(copyBtn); card.appendChild(head);
+  card.appendChild(h("pre", null, report.text || "")); cols.appendChild(card);
+  var kw = h("div", "card"), kt = h("h3", null, "Top searches");
+  kt.style.cssText = "margin-top:0;font-size:.95rem"; kw.appendChild(kt);
+  var keywords = report.keywords || [];
+  if (!keywords.length) kw.appendChild(h("p", "muted small", "No keyword data for this period."));
+  else { var max = Math.max.apply(null, keywords.map(function (k) { return k.impressions || 0; }).concat([1]));
+    var dist = h("div", "dist");
+    keywords.slice(0, 6).forEach(function (k) { var row = h("div", "dist-row");
+      var name = h("span", null, k.keyword); name.style.minWidth = "9rem"; row.appendChild(name);
+      var bar = h("span", "bar"); bar.setAttribute("aria-hidden", "true");
+      var fill = h("i"); fill.style.width = Math.round(((k.impressions || 0) / max) * 100) + "%";
+      bar.appendChild(fill); row.appendChild(bar);
+      row.appendChild(h("span", null, k.impressions === null || k.impressions === undefined
+        ? "below threshold" : fmt(k.impressions)));
+      dist.appendChild(row); });
+    kw.appendChild(dist); }
+  cols.appendChild(kw); el.appendChild(cols);
+  var asOf = h("p", "muted small", "Generated " + (report.generated_at || "") +
+    " · " + report.period_days + "-day period" + (res.data.truncated ? " · review scan capped, totals cover fetched reviews" : ""));
+  el.appendChild(asOf);
+}
+function copyText(text, btn) {
+  function done() { var old = btn.textContent; btn.textContent = "Copied";
+    announce("Copied to clipboard."); setTimeout(function () { btn.textContent = old; }, 1600); }
+  if (navigator.clipboard && navigator.clipboard.writeText)
+    navigator.clipboard.writeText(text).then(done, function () { announce("Copy failed; select the text manually."); });
+  else announce("Copy not available in this browser; select the text manually.");
+}
+function renderReviews(res) {
+  var list = document.querySelector("[data-reviews-list]");
+  clear(list); list.setAttribute("aria-busy", "false"); setBusy("reviews", false);
+  var data = res.data;
+  var shown = document.getElementById("reviews-shown");
+  if (shown) shown.textContent = data.reviews.length + " of " + data.total_matching + " matching reviews" +
+    (data.truncated ? " · scan capped" : "");
+  if (!data.reviews.length) { list.appendChild(emptyCard(state.q || state.filter !== "all"
+    ? "No reviews match this filter." : "No reviews yet for this location.")); return; }
+  data.reviews.forEach(function (r) {
+    var card = h("article", "card review"); card.style.marginBottom = "1rem";
+    var head = h("div", "review-head");
+    head.appendChild(h("span", "avatar", (r.reviewer || "?").trim().charAt(0).toUpperCase() || "?"))
+      .setAttribute("aria-hidden", "true");
+    head.appendChild(h("span", "who", r.reviewer || "Customer"));
+    head.appendChild(stars(r.stars));
+    head.appendChild(r.replied ? pill("Replied", "green")
+      : (r.stars || 9) <= 3 ? pill("Needs reply · low-star", "red") : pill("Needs reply", "amber"));
+    head.appendChild(h("span", "spacer"));
+    var time = h("time", null, relTime(r.created_at));
+    if (r.created_at) time.dateTime = r.created_at; head.appendChild(time);
+    card.appendChild(head);
+    card.appendChild(h("p", "comment", r.comment || "(no comment)"));
+    if (r.comment_truncated) card.appendChild(h("p", "muted small",
+      "Comment truncated at 500 characters — read the full review on Google before approving a reply."));
+    if (r.reply) { var rep = h("div", "reply");
+      rep.appendChild(h("strong", null, "Your reply: "));
+      rep.appendChild(document.createTextNode(r.reply)); card.appendChild(rep); }
+    if (r.draft && !r.replied) {
+      var draft = h("div", "draft"), labelId = "draft-" + r.review_id;
+      var label = h("label", null, "Draft reply (" + r.draft.language + ") — suggestion only, approval happens outside this view");
+      label.htmlFor = labelId; draft.appendChild(label);
+      var ta = h("textarea"); ta.id = labelId; ta.rows = 2; ta.value = r.draft.draft;
+      draft.appendChild(ta);
+      var row = h("div", "row"); row.style.marginTop = ".5rem";
+      var copyBtn = h("button", "btn btn-outline btn-sm", "Copy draft"); copyBtn.type = "button";
+      copyBtn.addEventListener("click", function () { copyText(ta.value, copyBtn); });
+      row.appendChild(copyBtn);
+      if (r.draft.low_star) row.appendChild(pill("1–3★ · always human-approved", "amber"));
+      draft.appendChild(row); card.appendChild(draft);
+    }
+    list.appendChild(card);
+  });
+  if (data.next_offset !== null && data.next_offset !== undefined) {
+    var more = h("button", "btn btn-outline", "Load more reviews"); more.type = "button";
+    more.addEventListener("click", function () { loadReviews(data.next_offset, true); });
+    list.appendChild(more);
+  }
+}
+function renderOnboarding(data) {
+  var el = body("onboarding"); clear(el); setBusy("onboarding", false);
+  var card = h("div", "card"), steps = data.steps || [];
+  var done = steps.filter(function (s) { return s.done; }).length;
+  var row = h("div", "row"); row.style.marginBottom = "1rem";
+  var bar = h("span", "bar"); bar.setAttribute("role", "progressbar");
+  bar.setAttribute("aria-label", "Onboarding progress");
+  bar.setAttribute("aria-valuemin", "0"); bar.setAttribute("aria-valuemax", String(steps.length));
+  bar.setAttribute("aria-valuenow", String(done));
+  var fill = h("i"); fill.style.width = (steps.length ? Math.round(done / steps.length * 100) : 0) + "%";
+  bar.appendChild(fill); row.appendChild(bar);
+  row.appendChild(data.ready ? pill("Ready", "green") : pill("In progress · " + (data.progress || ""), "blue"));
+  card.appendChild(row);
+  var ol = h("ol", "steps");
+  steps.forEach(function (s) { var li = h("li");
+    var icon = h("span", "step-icon" + (s.done ? " done" : ""), s.done ? "✓" : "·");
+    icon.setAttribute("aria-hidden", "true"); li.appendChild(icon);
+    var span = h("span"); span.appendChild(h("strong", null, s.label));
+    span.appendChild(h("span", "sr-only", s.done ? " (done)" : " (not done)"));
+    if (!s.done && s.next) { span.appendChild(h("br"));
+      span.appendChild(h("span", "muted small", s.next)); }
+    li.appendChild(span); ol.appendChild(li); });
+  card.appendChild(ol);
+  if (data.next_step) { var p = h("p", "small");
+    p.appendChild(h("strong", null, "Next step: "));
+    p.appendChild(document.createTextNode(data.next_step)); card.appendChild(p); }
+  el.appendChild(card);
+}
+function renderScheduled(data) {
+  var el = body("scheduled"); clear(el); setBusy("scheduled", false);
+  var posts = data.posts || [];
+  if (!posts.length) { el.appendChild(emptyCard("No scheduled posts for this client.")); return; }
+  posts.forEach(function (p) { var card = h("article", "card queue-item");
+    card.style.marginBottom = "1rem";
+    var head = h("div", "review-head");
+    head.appendChild(pill(p.status || "queued", p.status === "published" ? "green"
+      : p.status === "failed" ? "red" : "amber"));
+    head.appendChild(h("span", "muted small", "publishes " + (p.publish_at || "")));
+    card.appendChild(head);
+    card.appendChild(h("p", "comment", (p.post && p.post.summary) || "(no summary)"));
+    el.appendChild(card); });
+}
+
+async function loadReviews(offset, append) {
+  if (!state.clientId || !state.location) return;
+  var list = document.querySelector("[data-reviews-list]");
+  if (!append) { list.setAttribute("aria-busy", "true"); }
+  try {
+    var qs = "?account_location=" + encodeURIComponent(state.location.account_location) +
+      "&filter=" + state.filter + "&offset=" + (offset || 0) + "&limit=20" +
+      (state.q ? "&q=" + encodeURIComponent(state.q) : "");
+    var res = await api("/api/dashboard/clients/" + encodeURIComponent(state.clientId) + "/reviews" + qs);
+    if (append) { var prev = list.querySelectorAll("article").length;
+      var moreBtn = list.querySelector("button.btn:not(.btn-sm)");
+      if (moreBtn) moreBtn.remove();
+      var holder = h("div"); var realList = list;
+      // render into holder by temporarily swapping query target
+      renderReviewsInto(holder, res); while (holder.firstChild) realList.appendChild(holder.firstChild);
+      announce("Loaded more reviews (" + prev + " already shown).");
+    } else renderReviews(res);
+  } catch (e) { clear(list); list.setAttribute("aria-busy", "false");
+    list.appendChild(errorCard("Reviews unavailable: " + e.message, function () { loadReviews(0, false); })); }
+}
+function renderReviewsInto(holder, res) {
+  var list = document.querySelector("[data-reviews-list]");
+  var parent = list.parentNode, next = list.nextSibling;
+  holder.setAttribute("data-reviews-list", "");
+  list.removeAttribute("data-reviews-list");
+  parent.insertBefore(holder, next);
+  renderReviews(res);
+  holder.removeAttribute("data-reviews-list");
+  list.setAttribute("data-reviews-list", "");
+}
+async function loadClientData() {
+  if (!state.clientId || !state.location) {
+    ["overview", "report", "onboarding", "scheduled"].forEach(function (id) { needClient(id, id); });
+    var list = document.querySelector("[data-reviews-list]"); clear(list);
+    list.appendChild(emptyCard(state.clients.length
+      ? "Select a client and location above to load reviews."
+      : "No clients connected yet — connect a business first."));
+    return;
+  }
+  ["overview", "report", "onboarding", "scheduled"].forEach(function (id) { setBusy(id, true); });
+  var al = encodeURIComponent(state.location.account_location);
+  var loc = encodeURIComponent(state.location.name);
+  var acct = encodeURIComponent(state.location.account);
+  var base = "/api/dashboard/clients/" + encodeURIComponent(state.clientId);
+  var jobs = [
+    api(base + "/overview?account_location=" + al + "&location=" + loc)
+      .then(renderOverview)
+      .catch(function (e) { var el = body("overview"); clear(el); setBusy("overview", false);
+        el.appendChild(errorCard("Overview unavailable: " + e.message, loadClientData));
+        var rep = body("report"); clear(rep); setBusy("report", false);
+        rep.appendChild(errorCard("Weekly report unavailable: " + e.message, loadClientData)); }),
+    loadReviews(0, false),
+    api(base + "/onboarding?account_location=" + al + "&account=" + acct)
+      .then(function (r) { renderOnboarding(r.data); })
+      .catch(function (e) { var el = body("onboarding"); clear(el); setBusy("onboarding", false);
+        el.appendChild(errorCard("Onboarding unavailable: " + e.message, loadClientData)); }),
+    api(base + "/scheduled-posts")
+      .then(function (r) { renderScheduled(r.data); })
+      .catch(function (e) { var el = body("scheduled"); clear(el); setBusy("scheduled", false);
+        el.appendChild(errorCard("Scheduled posts unavailable: " + e.message, loadClientData)); }),
+  ];
+  await Promise.allSettled(jobs);
+  markUpdated(); announce("Live data loaded for " + state.clientId + ".");
+}
+async function selectClient(id, focusHeading) {
+  state.clientId = id; state.location = null; state.locations = [];
+  var locSelect = document.getElementById("location-select");
+  clear(locSelect);
+  if (!id) { locSelect.appendChild(new Option("Select a client first", ""));
+    await loadClientData(); return; }
+  locSelect.appendChild(new Option("Loading locations…", ""));
+  try {
+    var res = await api("/api/dashboard/clients/" + encodeURIComponent(id));
+    state.locations = res.data.locations || [];
+    clear(locSelect);
+    if (!state.locations.length) {
+      locSelect.appendChild(new Option("No locations visible", ""));
+      ["overview", "report", "onboarding", "scheduled"].forEach(function (s) {
+        var el = body(s); clear(el); setBusy(s, false);
+        el.appendChild(emptyCard("No Google locations are visible for this client yet. " +
+          "Check the connected account is a Manager on the profile, then refresh.")); });
+      var list = document.querySelector("[data-reviews-list]"); clear(list);
+      list.appendChild(emptyCard("No locations visible — reviews cannot load yet."));
+      var note = partialNote(res.partial_errors);
+      if (note) body("overview").prepend(note);
+      markUpdated(); return;
+    }
+    state.locations.forEach(function (l, i) {
+      locSelect.appendChild(new Option(l.title || l.name, String(i))); });
+    state.location = state.locations[0]; locSelect.value = "0";
+    await loadClientData();
+    if (focusHeading) { var hEl = document.getElementById("overview-h"); if (hEl) hEl.focus(); }
+  } catch (e) {
+    clear(locSelect); locSelect.appendChild(new Option("Locations unavailable", ""));
+    var el = body("overview"); clear(el); setBusy("overview", false);
+    el.appendChild(errorCard("Client unavailable: " + e.message,
+      function () { selectClient(id, false); }));
+  }
+}
+async function loadGlobal() {
+  var jobs = [
+    api("/api/dashboard/bootstrap").then(async function (res) {
+      state.clients = res.data.clients || [];
+      renderClients(res.data);
+      var select = document.getElementById("client-select"); clear(select);
+      var usable = state.clients.filter(function (c) { return !c.revoked; });
+      if (!usable.length) { select.appendChild(new Option("No clients connected", ""));
+        await selectClient("", false); markUpdated(); return; }
+      usable.forEach(function (c) { select.appendChild(new Option(c.label || c.id, c.id)); });
+      select.value = usable[0].id;
+      await selectClient(usable[0].id, false);
+    }).catch(function (e) { var el = body("clients"); clear(el); setBusy("clients", false);
+      el.appendChild(errorCard("Clients unavailable: " + e.message, loadGlobal)); }),
+    api("/api/dashboard/health").then(function (r) { renderHealth(r.data); })
+      .catch(function (e) { var el = body("health"); clear(el); setBusy("health", false);
+        el.appendChild(errorCard("Health unavailable: " + e.message, loadGlobal)); }),
+    api("/api/dashboard/approvals").then(function (r) { renderApprovals(r.data); })
+      .catch(function (e) { var el = body("approvals"); clear(el); setBusy("approvals", false);
+        el.appendChild(errorCard("Approvals unavailable: " + e.message, loadGlobal)); }),
+    api("/api/dashboard/audit?limit=50").then(function (r) { renderAudit(r.data); })
+      .catch(function (e) { var el = body("audit"); clear(el); setBusy("audit", false);
+        el.appendChild(errorCard("Audit log unavailable: " + e.message, loadGlobal)); }),
+  ];
+  await Promise.allSettled(jobs);
+}
+document.getElementById("client-select").addEventListener("change", function (ev) {
+  selectClient(ev.target.value, true); });
+document.getElementById("location-select").addEventListener("change", function (ev) {
+  state.location = state.locations[Number(ev.target.value)] || null; loadClientData(); });
+document.getElementById("refresh-btn").addEventListener("click", loadGlobal);
+document.getElementById("logout-btn").addEventListener("click", async function () {
+  try { await post("/api/session/logout", {}); } catch (e) { /* reload either way */ }
+  window.location.reload();
+});
+document.querySelectorAll("[data-filter]").forEach(function (btn) {
+  btn.addEventListener("click", function () {
+    state.filter = btn.getAttribute("data-filter");
+    document.querySelectorAll("[data-filter]").forEach(function (b) {
+      b.setAttribute("aria-pressed", String(b === btn)); });
+    loadReviews(0, false);
+  });
+});
+var searchTimer = null;
+document.getElementById("review-search").addEventListener("input", function (ev) {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(function () { state.q = ev.target.value.trim(); loadReviews(0, false); }, 300);
+});
+loadGlobal();
+})();
+`;
+
+/** Returns a Response for dashboard routes, or null to fall through. */
+export async function handleDashboardRoute(req, env, deps) {
+  const url = new URL(req.url);
+  const path = url.pathname;
+  const isDashboard = path === "/app" || path === "/app.js" ||
+    path.startsWith("/api/session/") || path.startsWith("/api/dashboard/");
+  if (!isDashboard) return null;
+
+  if (path === "/app.js") {
+    if (req.method !== "GET") return apiError("method_not_allowed", "GET only", 405);
+    return new Response(APP_JS, { headers: {
+      "content-type": "text/javascript;charset=utf-8", ...SEC_HEADERS,
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'" } });
+  }
+  if (!dashboardConfigured(env))
+    return path === "/app"
+      ? htmlRes(loginHtml(), 503)
+      : apiError("server_misconfigured", "service unavailable", 503);
+
+  if (path === "/api/session/login" || path === "/api/session/logout") {
+    if (req.method !== "POST") return apiError("method_not_allowed", "POST only", 405);
+    if (!csrfOriginOk(req))
+      return apiError("csrf_failed", "missing CSRF header or cross-origin request", 403);
+    if (path.endsWith("/logout"))
+      return json({ ok: true }, 200, { "set-cookie": clearCookie(SESSION_COOKIE) });
+    let body;
+    try { body = await readBody(req); }
+    catch (e) { return apiError(e.code, e.message, e.code === "payload_too_large" ? 413 : 400); }
+    const presented = typeof body?.token === "string" ? body.token : "";
+    if (!timingSafeEqualStr(presented, env.DASHBOARD_BEARER_TOKEN)) {
+      const ip = clientIp(req);
+      if (limiters.authFail.exceeded(ip))
+        return apiError("rate_limited", "too many failed sign-in attempts; retry later", 429, true);
+      limiters.authFail.record(ip);
+      return apiError("unauthorized", "invalid dashboard token", 401);
+    }
+    let session;
+    try {
+      session = await signState(await deps.deriveBits(env, "gbp-dashboard-session-v1"),
+        { scope: "viewer", nonce: crypto.randomUUID(),
+          exp: Date.now() + SESSION_MAX_AGE * 1000 });
+    } catch { return apiError("server_misconfigured", "service unavailable", 503); }
+    await deps.audit?.(env, null, "dashboard_login", "viewer session issued");
+    return json({ ok: true, scope: "viewer", expires_in_seconds: SESSION_MAX_AGE }, 200,
+      { "set-cookie": sessionCookie(SESSION_COOKIE, session, SESSION_MAX_AGE) });
+  }
+
+  const session = await sessionOf(req, env, deps);
+  if (path === "/app") {
+    if (req.method !== "GET") return apiError("method_not_allowed", "GET only", 405);
+    // 401 with a usable login page: auth is required, browsers still render it.
+    return session ? htmlRes(liveAppHtml()) : htmlRes(loginHtml(), 401);
+  }
+  // /api/dashboard/*
+  if (!session) return apiError("unauthorized", "dashboard session required", 401);
+  if (!limiters.dashboard.check(clientIp(req)))
+    return apiError("rate_limited", "rate limit exceeded; retry later", 429, true);
+  try { return await api(req, env, deps, url); }
+  catch (e) { return fail(e); }
+}

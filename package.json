@@ -1,6 +1,6 @@
 {
   "name": "opengbiz",
-  "version": "2.6.0",
+  "version": "2.7.0",
   "private": true,
   "type": "module",
   "description": "Free, agent-first Google Business Profile management on Cloudflare. Reviews, posts and reports for every client, approval-gated.",
@@ -8,7 +8,8 @@
   "scripts": {
     "test": "node --test",
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy"
+    "deploy": "wrangler deploy",
+    "smoke": "node scripts/smoke.mjs"
   },
   "engines": {
     "node": ">=18"
@@ -24,9 +25,13 @@
   "keywords": [
     "google-business-profile",
     "mcp",
+    "model-context-protocol",
+    "ai-agents",
     "cloudflare-workers",
+    "cloudflare-d1",
     "local-seo",
-    "reviews",
+    "review-management",
+    "agency-tools",
     "open-source"
   ]
 }

@@ -1,5 +1,6 @@
 // Weekly report generator — plain text + structured data.
-// Delivery-agnostic: email, dashboard, MCP client, or copy-paste. (No WhatsApp feature.)
+// Returned as text + structured data via MCP/dashboard; no built-in
+// email/WhatsApp sender — delivery is up to the operator.
 import { summarizeReviews, compactReview } from "./gbp.mjs";
 const pct = (a, b) => (b ? `${a >= b ? "+" : ""}${Math.round(((a - b) / b) * 100)}%` : "n/a");
 export function weeklyReport({ label = "Business", reviews = [], performance = null, keywords = [], days = 7, now = Date.now() } = {}) {

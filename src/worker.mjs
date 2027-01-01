@@ -3,8 +3,11 @@
 //   MCP_BEARER_TOKEN (agent/MCP only), APPROVAL_BEARER_TOKEN (human approval +
 //   connect-link creation; MUST differ from MCP token, never given to the agent),
 //   TOKEN_ENCRYPTION_KEY (base64 32 bytes), PUBSUB_SECRET (optional; /pubsub is
-//   disabled until set). Bindings: DB (D1). Cron publishes approved scheduled posts.
-import { makeClient, refreshAccessToken, summarizeReviews, compactReview, replyGuardrails, SCOPE } from "./gbp.mjs";
+//   disabled until set), DASHBOARD_BEARER_TOKEN (human viewer login for the
+//   read-only live dashboard at /app; MUST differ from MCP + approval tokens).
+//   Bindings: DB (D1). Cron publishes approved scheduled posts.
+import { makeClient, refreshAccessToken, summarizeReviews, compactReview, replyGuardrails, SCOPE,
+  PERFORMANCE_METRICS, normalizePerformance, normalizeKeywords } from "./gbp.mjs";
 import { demoClient, isDemo, DEMO_CLIENT, DEMO_ACCOUNT_LOCATION, DEMO_LOCATION } from "./mock.mjs";
 import { weeklyReport } from "./report.mjs";
 import { APP_NAME, VERSION } from "./config.mjs";
@@ -14,6 +17,7 @@ import { competitorSnapshot, DEMO_COMPETITORS } from "./competitor.mjs";
 import { validatePost, validateScheduledPost, runScheduler } from "./scheduler.mjs";
 import { onboardingStatus, tokenAlerts, validateMedia } from "./onboarding.mjs";
 import { demoDashboardHtml, docsHtml, openApiJson } from "./pages.mjs";
+import { handleDashboardRoute } from "./dashboard-api.mjs";
 import { bearerOk, secretConfigured, timingSafeEqualStr, canonicalStringify, redactSecrets,
   isClientId, isAccountName, isLocationName, isAccountLocation, isReviewId, isPostName,
   isMediaName, isPubsubTopic, isPublicHttpsUrl, createRateLimiter, signState, verifyState,
@@ -55,7 +59,7 @@ const TOOLS = [
   ["gbp_competitor_snapshot","Competitor snapshot from PUBLIC caller-supplied data only, labelled per row + gaps. Demo sample if client_id=demo and no competitors passed.",{client_id:"string",you:"object",competitors:"array"}],
   ["gbp_performance","Daily metrics: impressions/calls/directions/website clicks",{client_id:"string",location:"locations/{id}",metrics:"array",start:"YYYY-MM-DD",end:"YYYY-MM-DD"}],
   ["gbp_search_keywords","Monthly search keywords",{client_id:"string",location:"locations/{id}",start_month:"YYYY-MM",end_month:"YYYY-MM"}],
-  ["gbp_weekly_report","Weekly summary report (text + structured). client_id=demo works with sample data, no Google needed. Delivery-agnostic: email/dashboard/MCP.",{client_id:"string",account_location:"string",location:"string",label:"string",days:"number"}],
+  ["gbp_weekly_report","Weekly summary report (text + structured) returned via MCP; no built-in email or messaging sender — delivery is up to you. client_id=demo works with sample data, no Google needed.",{client_id:"string",account_location:"string",location:"string",label:"string",days:"number"}],
   ["gbp_list_posts","List local posts",{client_id:"string",account_location:"string"}],
   ["gbp_list_media","List profile media",{client_id:"string",account_location:"string"}],
   ["gbp_list_scheduled_posts","List scheduled-post queue for a client",{client_id:"string",status:"string"}],
@@ -71,11 +75,28 @@ const TOOLS = [
   ["gbp_delete_media","WRITE approval-gated: delete profile media",{client_id:"string",media_name:"string",approval_id:"string"}],
   ["gbp_update_location","WRITE approval-gated: patch hours/phone/website/description etc",{client_id:"string",location:"locations/{id}",patch:"object",update_mask:"string",approval_id:"string"}],
   ["gbp_update_attributes","WRITE approval-gated: patch location attributes",{client_id:"string",location:"locations/{id}",attributes:"array",approval_id:"string"}],
-  ["gbp_set_notifications","WRITE approval-gated: Pub/Sub review alerts",{client_id:"string",account:"accounts/{id}",pubsub_topic:"projects/{p}/topics/{t}",approval_id:"string"}],
+  ["gbp_set_notifications","WRITE approval-gated: set Pub/Sub notification topic (events are stored by /pubsub; no alert is sent yet)",{client_id:"string",account:"accounts/{id}",pubsub_topic:"projects/{p}/topics/{t}",approval_id:"string"}],
 ].map(([name,description,props])=>({name,description,inputSchema:{type:"object",
   properties:Object.fromEntries(Object.entries(props).map(([k,v])=>[k,{type:v==="array"?"array":v==="boolean"?"boolean":v==="number"?"number":v==="object"?"object":"string"}])),
   required:Object.keys(props).filter(k=>!OPT.includes(k))}}));
 const SUPPORTED_TOOLS = new Set(TOOLS.map(t => t.name));
+// Exact top-level keys each approval-gated write may carry (approval_id is added
+// only at execution time, never inside the approved payload). Unknown keys are
+// rejected at mint AND execution: nothing hash-bound may be invisible/unexecuted.
+const WRITE_PAYLOAD_KEYS = {
+  gbp_reply_review: ["client_id","account_location","review_id","comment"],
+  gbp_delete_reply: ["client_id","account_location","review_id"],
+  gbp_create_post: ["client_id","account_location","post"],
+  gbp_update_post: ["client_id","post_name","post","update_mask"],
+  gbp_delete_post: ["client_id","post_name"],
+  gbp_schedule_post: ["client_id","account_location","post","publish_at"],
+  gbp_create_media: ["client_id","account_location","media"],
+  gbp_upload_media: ["client_id","account_location","media"],
+  gbp_delete_media: ["client_id","media_name"],
+  gbp_update_location: ["client_id","location","patch","update_mask"],
+  gbp_update_attributes: ["client_id","location","attributes"],
+  gbp_set_notifications: ["client_id","account","pubsub_topic"],
+};
 
 // --- Token encryption: AES-256-GCM, random 96-bit IV, key HKDF-derived from the
 // master secret, ciphertext bound to client_id via AAD ("v2:" format). Legacy
@@ -201,32 +222,123 @@ async function consumeApproval(env, tool, args) {
 const LOCATION_MASK_FIELDS = new Set(["title","phoneNumbers","websiteUri","regularHours","specialHours",
   "profile.description","categories","storefrontAddress","serviceArea","openInfo","labels","latlng","metadata"]);
 const POST_MASK_FIELDS = new Set(["summary","callToAction","media","event","offer","topicType","alertType","languageCode"]);
-// All write validation happens BEFORE the approval is consumed, so a malformed
-// or ghost-client payload never burns a human's approval.
-// Human-readable, redacted preview of exactly what an approval authorizes.
-function approvalPreview(tool, p) {
-  const clip = s => redactSecrets(String(s ?? "")).replace(/\s+/g, " ").slice(0, 280);
-  switch (tool) {
-    case "gbp_reply_review": return `reply to review ${p.review_id}: "${clip(p.comment)}"`;
-    case "gbp_delete_reply": return `delete reply on review ${p.review_id}`;
-    case "gbp_create_post": case "gbp_schedule_post":
-      return `${p.post?.topicType || "STANDARD"} post "${clip(p.post?.summary)}"${p.publish_at ? ` at ${p.publish_at}` : ""}${p.post?.callToAction?.url ? ` CTA ${clip(p.post.callToAction.url)}` : ""}`;
-    case "gbp_update_post": return `update post ${p.post_name} fields ${clip(p.update_mask || "all")}: "${clip(p.post?.summary)}"`;
-    case "gbp_delete_post": return `delete post ${p.post_name}`;
-    case "gbp_create_media": case "gbp_upload_media":
-      return `upload ${clip(p.media?.locationAssociation?.category || p.media?.category || "photo")} from ${clip(p.media?.sourceUrl || p.media?.source_url)}`;
-    case "gbp_delete_media": return `delete media ${p.media_name}`;
-    case "gbp_update_location": return `patch ${p.location} fields ${clip(p.update_mask)}: ${clip(JSON.stringify(p.patch))}`;
-    case "gbp_update_attributes": return `patch ${p.location} attributes ${(p.attributes || []).map(x => x.name).join(",")}`;
-    case "gbp_set_notifications": return `set Pub/Sub alerts on ${p.account} to ${clip(p.pubsub_topic)}`;
-    default: return clip(JSON.stringify(p));
+const PATCH_KEYS = new Set(["name","title","phoneNumbers","websiteUri","regularHours","specialHours",
+  "profile","categories","storefrontAddress","serviceArea","openInfo","labels","latlng","metadata"]);
+const MEDIA_KEYS = new Set(["sourceUrl","source_url","mediaFormat","category","locationAssociation","description"]);
+const ATTRIBUTE_KEYS = new Set(["name","valueType","values","uriValues","repeatedEnumValues"]);
+const rejectUnknownKeys = (obj, allowed, what) => {
+  const bad = Object.keys(obj || {}).filter(k => !allowed.has(k));
+  if (bad.length) throw invalid(`${what} contains unknown field(s): ${bad.join(", ")}`);
+};
+
+// --- M2 client -> account/location binding (tenant confusion) ---
+// gbp_clients.allowed_resources (migration 0005) is a JSON array of resource
+// names: "accounts/{id}", "locations/{id}" or "accounts/{id}/locations/{id}".
+// Semantics, deliberately backwards-compatible for existing deployments:
+//   NULL / column absent (pre-migration) = legacy UNBOUND: allowed, but the
+//     approval preview carries an explicit warning so the human checks target.
+//   [] = bound to nothing (deny every targeted read/write; lockdown).
+//   non-empty = enforced on writes (mint + execution), targeted reads, and
+//     scheduled-post publish. A locations/{id} entry matches that location
+//     under any account; an accounts/{id} entry matches everything under it
+//     (explicit operator choice); an account_location entry is exact.
+// Corrupt JSON fails closed. Set/clear via POST /client-bindings (approval bearer).
+export function parseAllowedResources(raw) {
+  if (raw === null || raw === undefined) return null; // legacy unbound
+  let v; try { v = typeof raw === "string" ? JSON.parse(raw) : raw; } catch { v = undefined; }
+  if (!Array.isArray(v) || !v.every(x => isAccountName(x) || isLocationName(x) || isAccountLocation(x)))
+    throw err("tenant_binding_invalid", "stored allowed_resources is corrupt; fix it via POST /client-bindings");
+  return [...new Set(v)];
+}
+export function resourceMatches(allowed, target) {
+  if (!allowed || !target) return false;
+  const al = target.match(/^(accounts\/[^/]+)\/(locations\/[^/]+)(?:\/|$)/);
+  if (al) return allowed.includes(`${al[1]}/${al[2]}`) || allowed.includes(al[2]) || allowed.includes(al[1]);
+  if (isLocationName(target))
+    return allowed.includes(target) || allowed.some(x => x.endsWith(`/${target}`));
+  if (isAccountName(target))
+    return allowed.includes(target) || allowed.some(x => x.startsWith(`${target}/`));
+  return false;
+}
+async function clientBinding(env, clientId) {
+  // Pre-migration DBs have no allowed_resources column: treat as legacy unbound
+  // instead of breaking every call (enforcement starts once 0005 + a binding exist).
+  try {
+    const row = await env.DB.prepare(
+      "SELECT id,label,allowed_resources FROM gbp_clients WHERE id=? AND revoked=0").bind(clientId).first();
+    if (!row) return { exists: false, label: null, allowed: null, mode: "unknown_client" };
+    const allowed = parseAllowedResources(row.allowed_resources);
+    return { exists: true, label: row.label || null, allowed,
+      mode: allowed === null ? "legacy_unbound" : "bound" };
+  } catch (e) {
+    if (e.code === "tenant_binding_invalid") throw e;
+    // Only a missing column (pre-0005 DB) is legacy; any other DB failure
+    // fails closed rather than silently dropping tenant enforcement.
+    if (/no such column|has no column/i.test(String(e.message || e)))
+      return { exists: null, label: null, allowed: null, mode: "legacy_unbound" };
+    throw err("tenant_binding_unavailable", "client binding could not be loaded; refusing targeted access");
   }
 }
-async function validateWriteArgs(env, name, a) {
+function enforceBinding(binding, clientId, targets) {
+  const list = (Array.isArray(targets) ? targets : [targets]).filter(Boolean);
+  if (!binding || binding.mode !== "bound") return { ...binding, targets: list, matched: null };
+  for (const t of list)
+    if (!resourceMatches(binding.allowed, t))
+      throw err("tenant_binding_mismatch",
+        `client ${clientId} is not bound to ${t}; refusing cross-client target (fix via POST /client-bindings if intended)`);
+  return { ...binding, targets: list, matched: list.length > 0 };
+}
+async function enforceClientBinding(env, clientId, targets) {
+  if (isDemo(clientId) || !isClientId(clientId)) return null;
+  return enforceBinding(await clientBinding(env, clientId), clientId, targets);
+}
+
+// Human-readable, redacted preview of exactly what an approval authorizes.
+// M1: NO clipping — every executed field is shown in full (the /approvals
+// response also carries the full canonical payload + executed_payload).
+function approvalPreview(tool, p) {
+  const full = v => redactSecrets(typeof v === "string" ? v : JSON.stringify(v ?? null));
+  const postLines = post => [
+    `topicType=${post?.topicType || "STANDARD"}`,
+    post?.languageCode ? `languageCode=${post.languageCode}` : null,
+    post?.alertType ? `alertType=${post.alertType}` : null,
+    `summary="${full(post?.summary ?? "")}"`,
+    post?.callToAction ? `callToAction=${full(post.callToAction)}` : null,
+    post?.media ? `media=${full(post.media)}` : null,
+    post?.event ? `event=${full(post.event)}` : null,
+    post?.offer ? `offer=${full(post.offer)}` : null,
+  ].filter(Boolean).join(" ");
+  switch (tool) {
+    case "gbp_reply_review": return `reply to review ${p.review_id} on ${p.account_location}: "${full(p.comment)}"`;
+    case "gbp_delete_reply": return `delete reply on review ${p.review_id} on ${p.account_location}`;
+    case "gbp_create_post": return `create post on ${p.account_location}: ${postLines(p.post)}`;
+    case "gbp_schedule_post": return `schedule post on ${p.account_location} at ${p.publish_at}: ${postLines(p.post)}`;
+    case "gbp_update_post": return `update post ${p.post_name} fields ${p.update_mask || "summary (default — only summary executes)"}: ${postLines(p.post)}`;
+    case "gbp_delete_post": return `delete post ${p.post_name}`;
+    case "gbp_create_media": case "gbp_upload_media": {
+      const cat = p.media?.locationAssociation?.category || p.media?.category || "ADDITIONAL (default)";
+      return `upload ${cat} photo to ${p.account_location} from ${full(p.media?.sourceUrl || p.media?.source_url)}` +
+        (p.media?.description ? ` description="${full(p.media.description)}"` : " (no description)"); }
+    case "gbp_delete_media": return `delete media ${p.media_name}`;
+    case "gbp_update_location": return `patch ${p.location} fields ${p.update_mask}: ${full(p.patch)}`;
+    case "gbp_update_attributes": return `patch ${p.location} attributes: ${full(p.attributes)}`;
+    case "gbp_set_notifications": return `set Pub/Sub alerts on ${p.account} to ${full(p.pubsub_topic)}`;
+    default: return full(p);
+  }
+}
+// Targets a write touches, for binding enforcement + preview.
+function writeTargets(name, a) {
+  return [a.account_location, a.location, a.post_name, a.media_name, a.account].filter(Boolean);
+}
+async function validateWriteArgs(env, name, a, { mint = false } = {}) {
   if (!isClientId(a.client_id)) throw invalid("client_id must be a lowercase slug");
-  const row = await env.DB.prepare("SELECT id FROM gbp_clients WHERE id=? AND revoked=0").bind(a.client_id).first();
+  const allowedKeys = new Set(WRITE_PAYLOAD_KEYS[name] || []);
+  if (!mint) allowedKeys.add("approval_id"); // execution args carry it; approved payload must not
+  rejectUnknownKeys(a, allowedKeys, `${name} payload`);
+  const row = await env.DB.prepare("SELECT id,label FROM gbp_clients WHERE id=? AND revoked=0").bind(a.client_id).first();
   if (!row) throw err("unknown_client", `unknown/revoked client ${a.client_id}`);
   const needAL = () => { if (!isAccountLocation(a.account_location)) throw invalid("account_location must be accounts/{id}/locations/{id}"); };
+  let mediaNorm = null;
   switch (name) {
     case "gbp_reply_review":
       needAL();
@@ -237,28 +349,40 @@ async function validateWriteArgs(env, name, a) {
       break;
     case "gbp_delete_reply":
       needAL(); if (!isReviewId(a.review_id)) throw invalid("review_id invalid"); break;
-    case "gbp_create_post": {
-      needAL(); const e = validatePost(a.post); if (e.length) throw invalid(e.join("; ")); break; }
+    case "gbp_create_post": case "gbp_schedule_post": {
+      needAL();
+      if (a.post?.name !== undefined) throw invalid("post.name must be omitted when creating a post");
+      const e = name === "gbp_schedule_post" ? validateScheduledPost(a.post, a.publish_at) : validatePost(a.post);
+      if (e.length) throw (name === "gbp_schedule_post" ? err("invalid_scheduled_post", e.join("; ")) : invalid(e.join("; ")));
+      break; }
     case "gbp_update_post": {
       if (!isPostName(a.post_name)) throw invalid("post_name must be accounts/{id}/locations/{id}/localPosts/{id}");
+      if (a.post?.name !== undefined && a.post.name !== a.post_name)
+        throw invalid("post.name must equal post_name (body/URL target mismatch)");
       const e = validatePost(a.post); if (e.length) throw invalid(e.join("; "));
       if (a.update_mask !== undefined &&
-          !String(a.update_mask).split(",").every(f => POST_MASK_FIELDS.has(f.trim())))
+          (!String(a.update_mask).trim() || !String(a.update_mask).split(",").every(f => POST_MASK_FIELDS.has(f.trim()))))
         throw invalid("update_mask contains a field that is not allowed");
       break; }
     case "gbp_delete_post":
       if (!isPostName(a.post_name)) throw invalid("post_name invalid"); break;
-    case "gbp_schedule_post": {
-      needAL(); const e = validateScheduledPost(a.post, a.publish_at);
-      if (e.length) throw err("invalid_scheduled_post", e.join("; ")); break; }
     case "gbp_create_media": case "gbp_upload_media": {
-      needAL(); const v = validateMedia(a.media || {});
-      if (v.errors.length) throw err("invalid_media", v.errors.join("; ")); return v.normalized; }
+      needAL();
+      if (!a.media || typeof a.media !== "object" || Array.isArray(a.media)) throw invalid("media must be an object");
+      rejectUnknownKeys(a.media, MEDIA_KEYS, "media");
+      if (a.media.locationAssociation !== undefined)
+        rejectUnknownKeys(a.media.locationAssociation, new Set(["category"]), "media.locationAssociation");
+      const v = validateMedia(a.media);
+      if (v.errors.length) throw err("invalid_media", v.errors.join("; "));
+      mediaNorm = v.normalized; break; }
     case "gbp_delete_media":
       if (!isMediaName(a.media_name)) throw invalid("media_name must be accounts/{id}/locations/{id}/media/{id}"); break;
     case "gbp_update_location": {
       if (!isLocationName(a.location)) throw invalid("location must be locations/{id}");
       if (!a.patch || typeof a.patch !== "object" || Array.isArray(a.patch)) throw invalid("patch must be an object");
+      rejectUnknownKeys(a.patch, PATCH_KEYS, "patch");
+      if (a.patch.name !== undefined && a.patch.name !== a.location)
+        throw invalid("patch.name must equal location (body/URL target mismatch)");
       if (JSON.stringify(a.patch).length > 16384) throw invalid("patch over 16KB");
       const mask = String(a.update_mask || "").split(",").map(s => s.trim()).filter(Boolean);
       if (!mask.length || !mask.every(f => LOCATION_MASK_FIELDS.has(f)))
@@ -273,6 +397,7 @@ async function validateWriteArgs(env, name, a) {
       if (!Array.isArray(a.attributes) || !a.attributes.length || a.attributes.length > 50 ||
           !a.attributes.every(x => x && typeof x.name === "string" && /^attributes\/[A-Za-z0-9_]+$/.test(x.name)))
         throw invalid("attributes must be 1-50 items named attributes/{name}");
+      for (const x of a.attributes) rejectUnknownKeys(x, ATTRIBUTE_KEYS, "attribute");
       if (JSON.stringify(a.attributes).length > 16384) throw invalid("attributes over 16KB");
       { const bad = findUnsafeUrls(a.attributes, "attributes");
         if (bad.length) throw invalid(`unsafe URL in ${bad.join(", ")}: public https only`); }
@@ -282,7 +407,10 @@ async function validateWriteArgs(env, name, a) {
       if (!isPubsubTopic(a.pubsub_topic)) throw invalid("pubsub_topic must be projects/{p}/topics/{t}");
       break;
   }
-  return null;
+  // Binding last (after format checks): a cross-client target never mints and
+  // never consumes an approval. Label from the client row for the preview.
+  const binding = enforceBinding(await clientBinding(env, a.client_id), a.client_id, writeTargets(name, a));
+  return { mediaNorm, binding: { ...binding, label: binding.label || row.label || null } };
 }
 function dateRange(a) { // performance defaults: last 7 days; validate real dates
   const iso = d => d.toISOString().slice(0, 10);
@@ -308,7 +436,12 @@ async function callTool(env, name, a) {
     if (!SUPPORTED_TOOLS.has(name)) throw err("unknown_tool", `unknown tool ${String(name).slice(0, 64)}`);
     if (WRITE_TOOLS.has(name) && isDemo(a.client_id)) throw err("demo_read_only", "demo client is read-only sample data");
     let mediaNorm = null;
-    if (WRITE_TOOLS.has(name)) { mediaNorm = await validateWriteArgs(env, name, a); await consumeApproval(env, name, a); }
+    if (WRITE_TOOLS.has(name)) { ({ mediaNorm } = await validateWriteArgs(env, name, a)); await consumeApproval(env, name, a); }
+    else if (!isDemo(a.client_id) && isClientId(a.client_id) &&
+             (a.account_location || a.location || a.account))
+      // M2 reads: a bound client may only read its own account/location(s).
+      // Checked before any Google call; unbound/legacy clients are unchanged.
+      await enforceClientBinding(env, a.client_id, [a.account_location, a.location, a.account]);
     const needClient = () => { if (!isDemo(a.client_id) && !isClientId(a.client_id)) throw invalid("client_id must be a lowercase slug"); };
     const needAL = () => {
       const al = a.account_location || (isDemo(a.client_id) ? DEMO_ACCOUNT_LOCATION : null);
@@ -334,7 +467,9 @@ async function callTool(env, name, a) {
       if (isDemo(a.client_id)) { out = { ...DEMO_CLIENT, revoked: false, app_status: "demo", token_warning: null }; }
       else { const row = await clientRow(env, a.client_id);
         if (!row) throw err("unknown_client", `unknown client ${a.client_id}`);
+        const binding = await clientBinding(env, a.client_id);
         out = { id: row.id, label: row.label, google_email: row.google_email, revoked: !!row.revoked, ...tokenStatus(env, row),
+          binding: { mode: binding.mode, allowed_resources: binding.allowed },
           reconnect: "Create a signed single-use link via POST /connect-link (approval bearer), then send it to the client." }; } }
     else if (name === "gbp_set_client_voice") {
       if (isDemo(a.client_id)) throw err("demo_read_only", "demo client is read-only sample data");
@@ -402,10 +537,20 @@ async function callTool(env, name, a) {
       needClient();
       const c = await clientFor(env, a.client_id);
       switch (name) {
-        case "gbp_list_accounts": out = await c.listAccounts(); break;
-        case "gbp_list_locations":
+        case "gbp_list_accounts": {
+          out = await c.listAccounts();
+          const b = isDemo(a.client_id) ? null : await clientBinding(env, a.client_id);
+          if (b?.mode === "bound" && Array.isArray(out))
+            out = out.filter(x => resourceMatches(b.allowed, x.name));
+          break; }
+        case "gbp_list_locations": {
           if (!isAccountName(a.account)) throw invalid("account must be accounts/{id}");
-          out = await c.listLocations(a.account); break;
+          out = await c.listLocations(a.account);
+          const b = isDemo(a.client_id) ? null : await clientBinding(env, a.client_id);
+          if (b?.mode === "bound" && Array.isArray(out))
+            out = out.filter(x => resourceMatches(b.allowed,
+              isLocationName(x.name) ? `${a.account}/${x.name}` : x.name));
+          break; }
         case "gbp_list_reviews": {
           const all = await c.listReviews(needAL());
           const summary = summarizeReviews(all);
@@ -426,7 +571,12 @@ async function callTool(env, name, a) {
           if (locName) { if (!isLocationName(locName)) throw invalid("location must be locations/{id}");
             try { location = await c.getLocation(locName); } catch { location = null; } }
           if (!location && a.account) { if (!isAccountName(a.account)) throw invalid("account must be accounts/{id}");
-            const locs = await c.listLocations(a.account); location = locs?.[0] || null; }
+            let locs = await c.listLocations(a.account);
+            const b = isDemo(a.client_id) ? null : await clientBinding(env, a.client_id);
+            if (b?.mode === "bound" && Array.isArray(locs))
+              locs = locs.filter(x => resourceMatches(b.allowed,
+                isLocationName(x.name) ? `${a.account}/${x.name}` : x.name));
+            location = locs?.[0] || null; }
           if (!location) throw err("missing_location", "pass location (locations/{id}) or account");
           const al = a.account_location || (isDemo(a.client_id) ? DEMO_ACCOUNT_LOCATION : null);
           const validAl = al && isAccountLocation(al) ? al : null;
@@ -447,8 +597,17 @@ async function callTool(env, name, a) {
           const loc = a.location || (isDemo(a.client_id) ? DEMO_LOCATION : null);
           if (loc) { if (!isLocationName(loc)) throw invalid("location must be locations/{id}");
             const { start, end } = dateRange(a), m = monthRange(a);
-            try { performance = await c.performance(loc, undefined, start, end); } catch { performance = null; }
-            try { keywords = await c.searchKeywords(loc, m.start, m.end); } catch { keywords = []; } }
+            const spanMs = Date.parse(end) - Date.parse(start);
+            const prevEnd = new Date(Date.parse(start) - 864e5).toISOString().slice(0, 10);
+            const prevStart = new Date(Date.parse(prevEnd) - spanMs).toISOString().slice(0, 10);
+            try { performance = normalizePerformance(
+              await c.performance(loc, PERFORMANCE_METRICS, start, end)); } catch { performance = null; }
+            if (performance && !performance.previous_week) {
+              try { const prev = normalizePerformance(
+                await c.performance(loc, PERFORMANCE_METRICS, prevStart, prevEnd));
+                if (prev) performance.previous_week = prev.metrics; } catch { /* deltas optional */ } }
+            try { keywords = normalizeKeywords(await c.searchKeywords(loc, m.start, m.end)); }
+            catch { keywords = []; } }
           out = weeklyReport({ label: String(a.label || (isDemo(a.client_id) ? DEMO_CLIENT.label : a.client_id)).slice(0, 120),
             reviews, performance, keywords, days: clampInt(a.days, 7, 1, 90) }); break; }
         case "gbp_list_posts": out = await c.listPosts(needAL()); break;
@@ -473,7 +632,7 @@ async function callTool(env, name, a) {
     throw e;
   }
 }
-export { TOOLS, callTool, enc, dec };
+export { TOOLS, callTool, enc, dec, approvalPreview, validateWriteArgs };
 
 const approvalAuthConfigured = env => secretConfigured(env.APPROVAL_BEARER_TOKEN) &&
   env.APPROVAL_BEARER_TOKEN !== env.MCP_BEARER_TOKEN;
@@ -494,10 +653,17 @@ function authGate(req, env, kind) { // returns Response on failure, null on succ
 const rateGate = (limiter, req) => limiter.check(clientIp(req)) ? null
   : json({ error: { code: "rate_limited", message: "rate limit exceeded; retry later", retryable: true } }, 429);
 
+async function revokeGoogleToken(token) { // best-effort: never store/keep a rejected grant
+  if (!token) return;
+  try { await fetch("https://oauth2.googleapis.com/revoke", { method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ token }), signal: AbortSignal.timeout(10000) }); } catch {} }
+
 export default {
   async scheduled(event, env, ctx) { // cron: publish due approved scheduled posts + housekeeping
     ctx.waitUntil((async () => {
-      await runScheduler(env, { clientFor, audit });
+      await runScheduler(env, { clientFor, audit,
+        checkBinding: (clientId, al) => enforceClientBinding(env, clientId, [al]) });
       const dayAgo = new Date(Date.now() - 864e5).toISOString();
       for (const sql of [
         "DELETE FROM gbp_approvals WHERE expires_at<?",
@@ -511,13 +677,41 @@ export default {
   try {
     const url = new URL(req.url);
     const path = url.pathname;
-    const getOnly = ["/connect", "/oauth/callback", "/demo", "/dashboard", "/docs", "/openapi.json", "/health", "/gbp", "/gbp/privacy"];
-    const postOnly = ["/pubsub", "/approvals", "/connect-link", "/mcp"];
+    const getOnly = ["/connect", "/oauth/callback", "/demo", "/dashboard", "/app", "/docs", "/openapi.json", "/health", "/gbp", "/gbp/privacy"];
+    const postOnly = ["/pubsub", "/approvals", "/connect-link", "/client-bindings", "/mcp"];
     if (getOnly.includes(path) && req.method !== "GET")
       return json({ error: { code: "method_not_allowed", message: "GET only", retryable: false } }, 405);
     if (postOnly.includes(path) && req.method !== "POST")
       return json({ error: { code: "method_not_allowed", message: "POST only", retryable: false } }, 405);
 
+    const dashboardRes = await handleDashboardRoute(req, env,
+      { callTool, clientFor, savedVoice, deriveBits, tokenStatus, audit });
+    if (dashboardRes) return dashboardRes;
+    if (path === "/client-bindings") { // approval bearer sets/clears a client's location allowlist (M2)
+      const gate = rateGate(limiters.approvals, req) || authGate(req, env, "approval");
+      if (gate) return gate;
+      const body = await readJsonBody(req, 16384);
+      const client_id = body?.client_id;
+      if (!isClientId(client_id) || client_id === "demo")
+        return json({ error: { code: "invalid_argument", message: "client_id must be a non-demo lowercase slug", retryable: false } }, 400);
+      if (!(await clientRow(env, client_id)))
+        return json({ error: { code: "unknown_client", message: `unknown client ${client_id}; connect the client first`, retryable: false } }, 404);
+      let allowed;
+      try { allowed = body?.allowed_resources === null ? null : parseAllowedResources(body?.allowed_resources); }
+      catch (e) { return json({ error: { code: "invalid_argument",
+        message: "allowed_resources must be null (legacy unbound) or an array of accounts/{id}, locations/{id}, accounts/{id}/locations/{id}", retryable: false } }, 400); }
+      if (allowed && allowed.length > 200)
+        return json({ error: { code: "invalid_argument", message: "allowed_resources max 200 entries", retryable: false } }, 400);
+      try {
+        await env.DB.prepare("UPDATE gbp_clients SET allowed_resources=? WHERE id=?")
+          .bind(allowed === null ? null : JSON.stringify(allowed), client_id).run();
+      } catch { return json({ error: { code: "migration_required",
+        message: "apply migrations/0005_client_bindings.sql before setting client bindings", retryable: false } }, 503); }
+      await audit(env, client_id, "client_binding_set", allowed === null ? "cleared (legacy unbound)" : `${allowed.length} resource(s)`);
+      return json({ client_id, binding: { mode: allowed === null ? "legacy_unbound" : "bound", allowed_resources: allowed },
+        note: allowed === null ? "Binding cleared: legacy unbound, approval previews will warn."
+          : allowed.length === 0 ? "Bound to nothing: all targeted reads/writes for this client are refused."
+          : "Enforced on approval mint, write execution, targeted reads and scheduled publish." }); }
     if (path === "/connect-link") { // human-held approval bearer mints a signed, single-use connect link
       const gate = rateGate(limiters.approvals, req) || authGate(req, env, "approval");
       if (gate) return gate;
@@ -555,7 +749,8 @@ export default {
       const p = new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, redirect_uri: `${url.origin}/oauth/callback`,
         response_type: "code", scope, access_type: "offline", prompt: "consent", state,
         ...(verified.expected_email ? { login_hint: verified.expected_email } : {}) });
-      return Response.redirect(`https://accounts.google.com/o/oauth2/v2/auth?${p}`, 302); }
+      return new Response(null, { status: 302, headers: { ...SEC_HEADERS,
+        location: `https://accounts.google.com/o/oauth2/v2/auth?${p}` } }); }
     if (path === "/oauth/callback") {
       const gate = rateGate(limiters.connect, req); if (gate) return gate;
       if (url.searchParams.get("error")) return text("Google sign-in was cancelled or denied. Ask for a fresh connect link if needed.", 400);
@@ -563,6 +758,13 @@ export default {
       const verified = await verifyState(await deriveBits(env, "gbp-connect-state-v1"), state);
       if (!verified || !isClientId(verified.client_id) || !code)
         return text("This connect link is invalid or expired. Ask for a fresh link.", 400);
+      // Used/replaced link: refuse BEFORE exchanging the code, so no fresh
+      // Google grant is created for a dead link (atomic consume below still
+      // guards the race; a lost race revokes the just-obtained token).
+      const liveNonce = await env.DB.prepare(
+        "SELECT nonce_hash FROM gbp_connect_nonces WHERE nonce_hash=? AND client_id=? AND used=0 AND expires_at>?")
+        .bind(await sha256(verified.nonce || ""), verified.client_id, new Date().toISOString()).first();
+      if (!liveNonce) return text("This connect link was already used. Ask for a fresh link.", 400);
       const r = await fetch("https://oauth2.googleapis.com/token", { method: "POST",
         headers: { "content-type": "application/x-www-form-urlencoded" },
         body: new URLSearchParams({ code, client_id: env.GOOGLE_CLIENT_ID, client_secret: env.GOOGLE_CLIENT_SECRET,
@@ -576,15 +778,17 @@ export default {
         let who = {}; try { const ur = await fetch("https://openidconnect.googleapis.com/v1/userinfo",
           { headers: { authorization: `Bearer ${j.access_token || ""}` }, signal: AbortSignal.timeout(10000) });
           if (ur.ok) who = await ur.json(); } catch {}
-        if (!who.email || who.email_verified === false ||
-            String(who.email).toLowerCase() !== String(verified.expected_email).toLowerCase())
-          return text("This connect link is bound to a different Google account. Sign in with the invited account or ask for a fresh link.", 403); }
+        if (!who.email || who.email_verified !== true ||
+            String(who.email).toLowerCase() !== String(verified.expected_email).toLowerCase()) {
+          await revokeGoogleToken(j.refresh_token || j.access_token);
+          return text("This connect link is bound to a different Google account. Sign in with the invited account or ask for a fresh link.", 403); } }
       // Single-use: consume the nonce atomically before storing anything.
       const consumed = await env.DB.prepare(
         "UPDATE gbp_connect_nonces SET used=1 WHERE nonce_hash=? AND client_id=? AND used=0 AND expires_at>?")
         .bind(await sha256(verified.nonce || ""), verified.client_id, new Date().toISOString()).run();
-      if ((consumed.meta?.changes || 0) !== 1)
-        return text("This connect link was already used. Ask for a fresh link.", 400);
+      if ((consumed.meta?.changes || 0) !== 1) {
+        await revokeGoogleToken(j.refresh_token || j.access_token);
+        return text("This connect link was already used. Ask for a fresh link.", 400); }
       await env.DB.prepare("UPDATE gbp_connect_nonces SET used=1 WHERE client_id=? AND used=0").bind(verified.client_id).run();
       const label = String(verified.label || verified.client_id).slice(0, 80);
       await env.DB.prepare(`INSERT INTO gbp_clients(id,label,refresh_token_enc) VALUES(?,?,?)
@@ -601,16 +805,34 @@ export default {
         return json({ error: { code: "unauthorized", message: "pubsub secret must be sent in the x-pubsub-secret header, not the URL", retryable: false } }, 401);
       const presented = req.headers.get("x-pubsub-secret") || "";
       if (!timingSafeEqualStr(presented, env.PUBSUB_SECRET)) {
+        if (limiters.authFail.exceeded(clientIp(req)))
+          return json({ error: { code: "rate_limited", message: "too many failed auth attempts; retry later", retryable: true } }, 429);
         limiters.authFail.record(clientIp(req));
         return json({ error: { code: "unauthorized", message: "invalid pubsub secret", retryable: false } }, 401); }
       const body = await readJsonBody(req, 262144);
       const dataB64 = body?.message?.data;
       if (typeof dataB64 !== "string" || dataB64.length > 90000)
         return json({ error: { code: "invalid_argument", message: "message.data required (base64, <=64KB decoded)", retryable: false } }, 400);
+      const messageId = body?.message?.messageId;
+      if (messageId !== undefined && (typeof messageId !== "string" || !messageId || messageId.length > 256))
+        return json({ error: { code: "invalid_argument", message: "message.messageId must be a string <=256 chars", retryable: false } }, 400);
       let data; try { data = atob(dataB64); } catch {
         return json({ error: { code: "invalid_argument", message: "message.data must be base64", retryable: false } }, 400); }
-      await env.DB.prepare("INSERT INTO gbp_events(payload) VALUES(?)").bind(data.slice(0, 65536)).run();
-      return json({ ok: true }); }
+      try { JSON.parse(data); } catch {
+        return json({ error: { code: "invalid_argument", message: "message.data must decode to JSON", retryable: false } }, 400); }
+      // Dedupe on Pub/Sub messageId (unique index, migration 0005). Pre-migration
+      // DBs lack the column: fall back to the legacy insert (no dedupe) rather
+      // than dropping events; a unique-violation is a replay, ack it as deduped.
+      try {
+        await env.DB.prepare("INSERT INTO gbp_events(payload,message_id) VALUES(?,?)")
+          .bind(data.slice(0, 65536), messageId || null).run();
+      } catch (e) {
+        if (/unique|constraint/i.test(String(e.message || e)))
+          return json({ ok: true, deduped: true, message_id: messageId || null });
+        if (!/no such column|has no column/i.test(String(e.message || e))) throw e; // 500: Pub/Sub retries
+        await env.DB.prepare("INSERT INTO gbp_events(payload) VALUES(?)").bind(data.slice(0, 65536)).run();
+      }
+      return json({ ok: true, message_id: messageId || null }); }
     if (path === "/demo") { const c = demoClient();
       const report = weeklyReport({ label: DEMO_CLIENT.label, reviews: await c.listReviews(), performance: await c.performance(), keywords: await c.searchKeywords() });
       return json({ demo: true, note: "Sample data. No Google account needed. Try MCP tools with client_id=demo, or open /dashboard.", report }); }
@@ -630,16 +852,32 @@ export default {
         return json({ error: { code: "invalid_argument", message: "tool must be an approval-gated write tool", retryable: false } }, 400);
       if (!payload || typeof payload !== "object" || Array.isArray(payload))
         return json({ error: { code: "invalid_argument", message: "payload must be an object (exact write arguments, without approval_id)", retryable: false } }, 400);
-      try { await validateWriteArgs(env, tool, payload); }
+      let validated;
+      try { validated = await validateWriteArgs(env, tool, payload, { mint: true }); }
       catch (e) { return json({ error: { code: e.code || "invalid_argument", message: e.message, retryable: false } }, 400); }
       const id = crypto.randomUUID();
+      const canonical = canonicalStringify({ tool, payload });
       await env.DB.prepare("INSERT INTO gbp_approvals(id,payload_hash,expires_at) VALUES(?,?,?)")
-        .bind(id, await sha256(canonicalStringify({ tool, payload })), new Date(Date.now() + 15 * 60e3).toISOString()).run();
+        .bind(id, await sha256(canonical), new Date(Date.now() + 15 * 60e3).toISOString()).run();
       await audit(env, payload.client_id, "approval_created", tool);
       const target = payload.account_location || payload.location || payload.post_name || payload.media_name || payload.account || null;
       const preview = approvalPreview(tool, payload);
-      return json({ approval_id: id, expires_in_minutes: 15, tool, client_id: payload.client_id, target, preview,
-        summary: `${tool} for client ${payload.client_id}${target ? ` on ${target}` : ""}: ${preview} — verify this is the intended business + exact content before the agent executes.` }); }
+      // executed_payload = what actually runs after deterministic normalization
+      // (media defaults/truncation, update_post default mask), so preview and
+      // execution can never silently disagree.
+      const executed_payload = { ...payload,
+        ...(validated.mediaNorm ? { media: validated.mediaNorm } : {}),
+        ...(tool === "gbp_update_post" ? { update_mask: payload.update_mask || "summary" } : {}) };
+      const binding = validated.binding;
+      const warnings = binding.mode === "legacy_unbound"
+        ? [`WARNING: client ${payload.client_id} has no location allowlist (legacy unbound) — verify ${target} belongs to this client, then set one via POST /client-bindings.`]
+        : [];
+      return json({ approval_id: id, expires_in_minutes: 15, tool, client_id: payload.client_id,
+        client_label: binding.label, target, preview,
+        payload, canonical_payload: canonical, executed_payload,
+        binding: { mode: binding.mode, allowed_resources: binding.allowed, matched: binding.matched },
+        warnings,
+        summary: `${tool} for client ${payload.client_id}${binding.label ? ` (${binding.label})` : ""}${target ? ` on ${target}` : ""}: ${preview} — verify this is the intended business + exact content (full payload below) before the agent executes.` }); }
     if (path === "/mcp") { // MCP Streamable HTTP (JSON-RPC)
       const gate = rateGate(limiters.mcp, req) || authGate(req, env, "mcp");
       if (gate) return gate;
@@ -662,7 +900,7 @@ export default {
     const gate = authGate(req, env, "mcp");
     if (gate) return gate;
     return json({ service: "gbp-api", app: APP_NAME, version: VERSION,
-      endpoints: ["/health", "/demo", "/dashboard", "/docs", "/openapi.json", "/gbp", "/gbp/privacy", "/connect", "/oauth/callback", "/mcp", "/approvals", "/connect-link", "/pubsub"] });
+      endpoints: ["/health", "/demo", "/dashboard", "/docs", "/openapi.json", "/gbp", "/gbp/privacy", "/connect", "/oauth/callback", "/mcp", "/approvals", "/connect-link", "/client-bindings", "/pubsub"] });
   } catch (e) {
     if (e.code === "payload_too_large" || e.code === "invalid_json")
       return json({ error: { code: e.code, message: e.message, retryable: false } }, e.code === "payload_too_large" ? 413 : 400);

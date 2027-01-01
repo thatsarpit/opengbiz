@@ -33,7 +33,7 @@ export function canonicalStringify(v, depth = 0) {
 const SECRET_PATTERNS = [
   [/Bearer\s+[A-Za-z0-9._\-+/=]{8,}/gi, "Bearer <redacted>"],
   // key=value / "key": "value" / key: value, incl. pubsub/approval/connect secrets
-  [/\b(access_token|refresh_token|client_secret|id_token|api[_-]?key|password|passwd|authorization|pubsub_secret|approval_bearer_token|mcp_bearer_token|token_encryption_key|signing_secret|webhook_secret|secret|token|state|code)\b\s*["']?\s*[:=]\s*["']?[^\s"',}]+/gi, "$1=<redacted>"],
+  [/\b(access_token|refresh_token|client_secret|id_token|api[_-]?key|password|passwd|authorization|pubsub_secret|approval_bearer_token|mcp_bearer_token|dashboard_bearer_token|token_encryption_key|signing_secret|webhook_secret|secret|token|state|code)\b\s*["']?\s*[:=]\s*["']?[^\s"',}]+/gi, "$1=<redacted>"],
   // secrets riding in URLs: ?token=... &state=... ?code=... (OAuth code/state, pubsub token)
   [/([?&](?:token|state|code|secret|api[_-]?key|access_token|refresh_token)=)[^&#\s"']+/gi, "$1<redacted>"],
   [/ya29\.[A-Za-z0-9._\-]+/g, "<redacted>"],
@@ -178,3 +178,28 @@ export const clampInt = (v, def, min, max) => {
   const n = Math.trunc(Number(v));
   return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : def;
 };
+
+// --- Dashboard session cookie + CSRF/origin (P0 read-only dashboard) --------
+// Session value itself is HMAC-signed by the caller (signState/verifyState);
+// these helpers only parse/build the cookie and check request provenance.
+export function parseCookies(req) {
+  const out = {};
+  for (const part of String(req.headers.get("cookie") || "").split(";")) {
+    const i = part.indexOf("=");
+    if (i > 0) { const k = part.slice(0, i).trim();
+      if (k && !(k in out)) { try { out[k] = decodeURIComponent(part.slice(i + 1).trim()); } catch { out[k] = part.slice(i + 1).trim(); } } }
+  }
+  return out;
+}
+export const sessionCookie = (name, value, maxAgeSeconds) =>
+  `${name}=${encodeURIComponent(value)}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=${maxAgeSeconds}`;
+export const clearCookie = name => sessionCookie(name, "", 0);
+/** Mutating dashboard calls: custom header (forces CORS preflight cross-site,
+ *  which we never approve) + exact same Origin. Browsers always send Origin
+ *  on POST fetch; a missing/mismatched Origin fails closed. */
+export function csrfOriginOk(req) {
+  if (req.headers.get("x-opengbiz-csrf") !== "1") return false;
+  const origin = req.headers.get("origin");
+  if (!origin) return false;
+  try { return new URL(origin).origin === new URL(req.url).origin; } catch { return false; }
+}

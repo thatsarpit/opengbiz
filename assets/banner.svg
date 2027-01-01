@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" role="img" aria-label="OpenGBiz — free, agent-first Google Business Profile management on Cloudflare. Agents draft, humans approve every write.">
+  <rect width="1280" height="640" fill="#09090b"/>
+  <rect x="0" y="636" width="1280" height="4" fill="#22c55e"/>
+  <g transform="translate(96,110)">
+    <rect width="96" height="96" rx="21" fill="#18181b" stroke="#3f3f46" stroke-width="2"/>
+    <path d="M48 12c-13.3 0-24 10.6-24 23.7C24 53.3 48 84 48 84s24-30.7 24-48.3C72 22.6 61.3 12 48 12z"
+          fill="none" stroke="#fafafa" stroke-width="5"/>
+    <path d="M36.8 36.8l7.8 7.8L60 29.2" fill="none" stroke="#22c55e" stroke-width="6"
+          stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <text x="224" y="182" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
+        font-size="88" font-weight="700" fill="#fafafa" letter-spacing="-2">OpenGBiz</text>
+  <text x="100" y="292" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
+        font-size="40" font-weight="600" fill="#e4e4e7">Free, agent-first Google Business Profile</text>
+  <text x="100" y="344" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
+        font-size="40" font-weight="600" fill="#e4e4e7">management on Cloudflare.</text>
+  <text x="100" y="408" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
+        font-size="27" fill="#a1a1aa">Reviews, posts and weekly reports for every client location —</text>
+  <text x="100" y="446" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
+        font-size="27" fill="#a1a1aa">your AI agent does the work over MCP, a human approves every write.</text>
+  <g font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="23" font-weight="600">
+    <rect x="100" y="500" width="252" height="52" rx="26" fill="#18181b" stroke="#3f3f46"/>
+    <text x="226" y="534" fill="#fafafa" text-anchor="middle">32 MCP tools</text>
+    <rect x="372" y="500" width="330" height="52" rx="26" fill="#18181b" stroke="#3f3f46"/>
+    <text x="537" y="534" fill="#fafafa" text-anchor="middle">Approval-gated writes</text>
+    <rect x="722" y="500" width="300" height="52" rx="26" fill="#18181b" stroke="#3f3f46"/>
+    <text x="872" y="534" fill="#fafafa" text-anchor="middle">Workers + D1 · MIT</text>
+  </g>
+</svg>

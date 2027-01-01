@@ -18,7 +18,8 @@ export function docsHtml(tools) {
   return shell("API docs", `<h2>API / MCP docs</h2>
   <p>Endpoint: <code>POST /mcp</code> (JSON-RPC, bearer token). Approvals: <code>POST /approvals</code> (separate approval bearer, never given to the calling agent).
   Machine-readable list: <a href="/openapi.json">/openapi.json</a>. Demo: <a href="/demo">/demo</a> ·
-  <a href="/dashboard">/dashboard</a> · <a href="/health">/health</a>.</p>
+  <a href="/dashboard">/dashboard</a> (public sample data) · <a href="/app">/app</a>
+  (live read-only dashboard, dashboard-token sign-in) · <a href="/health">/health</a>.</p>
   <p>Every Google write is approval-gated: exact-payload SHA-256, single-use, 15-minute expiry,
   plus reply guardrails. Scheduled posts are approved at queue time, published by cron.</p>
   <div tabindex="0" role="region" aria-label="MCP tools" style="overflow-x:auto"><table><caption>MCP tools</caption><thead><tr><th scope="col">Tool</th><th scope="col">Description</th><th scope="col">Args</th></tr></thead><tbody>
@@ -28,9 +29,19 @@ export function docsHtml(tools) {
 export function openApiJson(tools) {
   return { openapi: "3.1.0", info: { title: APP_NAME, version: VERSION, description: APP_TAGLINE },
     paths: { "/mcp": { post: { summary: "MCP JSON-RPC (initialize, tools/list, tools/call)", security: [{ bearer: [] }] } },
-      "/approvals": { post: { summary: "Create exact-payload approval (15 min, single-use)", security: [{ bearer: [] }] } },
+      "/approvals": { post: { summary: "Create exact-payload approval (15 min, single-use); response carries full canonical payload, executed_payload, binding + warnings", security: [{ bearer: [] }] } },
+      "/client-bindings": { post: { summary: "Set/clear a client's account/location allowlist (approval bearer; null = legacy unbound)", security: [{ bearer: [] }] } },
       "/health": { get: { summary: "Health" } }, "/demo": { get: { summary: "Demo sample report" } },
-      "/dashboard": { get: { summary: "Demo dashboard (sample data; overview, reviews inbox, approval queue, clients, weekly report, onboarding)" } }, "/docs": { get: { summary: "HTML docs" } } },
+      "/dashboard": { get: { summary: "Demo dashboard (sample data; overview, reviews inbox, approval queue, clients, weekly report, onboarding)" } },
+      "/app": { get: { summary: "Live read-only dashboard (dashboard-token session cookie; real client data, no writes)" } },
+      "/api/session/login": { post: { summary: "Exchange DASHBOARD_BEARER_TOKEN for HttpOnly viewer session cookie (CSRF header + same Origin required)" } },
+      "/api/dashboard/bootstrap": { get: { summary: "Dashboard bootstrap: clients (no emails), token alerts, active approvals (session required)" } },
+      "/api/dashboard/clients/{id}/overview": { get: { summary: "Live overview: weekly report + profile audit, partial_errors on section failure (session required)" } },
+      "/api/dashboard/clients/{id}/reviews": { get: { summary: "Live reviews inbox with drafts, server-side filter/search/pagination (session required)" } },
+      "/api/dashboard/approvals": { get: { summary: "Active approval count + recent approval events; read-only, no proposal store yet (session required)" } },
+      "/api/dashboard/health": { get: { summary: "Dashboard health: clients, token alerts, active approvals (session required)" } },
+      "/api/dashboard/audit": { get: { summary: "Audit log page, keyset pagination (session required)" } },
+      "/docs": { get: { summary: "HTML docs" } } },
     components: { securitySchemes: { bearer: { type: "http", scheme: "bearer" } } },
     "x-mcp-tools": tools };
 }
