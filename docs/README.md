@@ -18,3 +18,6 @@ Start with the [README](../README.md) for the 5-minute demo. Worked examples
 - [Multi-tenancy](multi-tenancy.md) — org/user/role/plan design, tenant sessions, isolation invariants, launch gates (gated off, not deployed).
 - [Billing](billing.md) — Paddle/Razorpay webhook + entitlement design, idempotency, reconciliation (no live keys, checkout not built).
 - [Regional pricing + payments](payments-regional-pricing.md) — PPP bands, Razorpay/Paddle dual rail, geo pricing, entitlements.
+- [Legal research 2027-01-02](research/2027-01-02-legal.md) — Google/FTC/DPDP/GDPR/tax/WhatsApp gates, not legal advice.
+- [Inbuilt AI drafts](ai-draft.md) — Workers AI default, BYOK/MCP, guardrails, cost/reply.
+- [App layout + PWA](app-layout.md) — mobile-first dashboard, installable PWA, TWA/Capacitor verdict.

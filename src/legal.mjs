@@ -211,7 +211,7 @@ export function robotsTxt(origin) {
   const base = siteOrigin(origin);
   // Public marketing/legal pages are indexable; the app, API and demo-data
   // dashboard are not search content.
-  return `User-agent: *\nAllow: /$\nAllow: /privacy\nAllow: /terms\nAllow: /start\nAllow: /docs\nDisallow: /app\nDisallow: /dashboard\nDisallow: /demo\nDisallow: /mcp\nDisallow: /oauth/\nDisallow: /connect\nDisallow: /api/\nDisallow: /approvals\nDisallow: /proposals\nDisallow: /health\nDisallow: /openapi.json\n\nSitemap: ${base}/sitemap.xml\n`;
+  return `User-agent: *\nAllow: /$\nAllow: /privacy\nAllow: /terms\nAllow: /start\nAllow: /docs\nDisallow: /app\nDisallow: /dashboard\nDisallow: /demo\nDisallow: /mcp\nDisallow: /oauth/\nDisallow: /connect\nDisallow: /api/\nDisallow: /approvals\nDisallow: /proposals\nDisallow: /health\nDisallow: /openapi.json\nDisallow: /offline\nDisallow: /sw.js\nDisallow: /pwa.js\n\nSitemap: ${base}/sitemap.xml\n`;
 }
 
 export function sitemapXml(origin) {

@@ -33,6 +33,7 @@ import { razorpayConfigured, paddleConfigured, createRazorpaySubscription, handl
 import { startHtml } from "./start.mjs";
 import { privacyHtml, termsHtml, robotsTxt, sitemapXml, FAVICON_SVG } from "./legal.mjs";
 import { handleDashboardRoute } from "./dashboard-api.mjs";
+import { handlePwaRoute } from "./pwa.mjs";
 import { handleTenantRoute, handleBillingWebhookRoute } from "./tenant-api.mjs";
 import { tenancyEnabled } from "./tenancy.mjs";
 import { billingWebhooksEnabled } from "./billing.mjs";
@@ -1186,6 +1187,8 @@ export default {
       }
       return json({ error: { code: "method_not_allowed", message: "GET or POST only", retryable: false } }, 405);
     }
+    const pwaRes = handlePwaRoute(req);
+    if (pwaRes) return pwaRes;
     const dashboardRes = await handleDashboardRoute(req, env,
       { callTool, clientFor, savedVoice, deriveBits, tokenStatus, audit, enforceClientBinding });
     if (dashboardRes) return dashboardRes;

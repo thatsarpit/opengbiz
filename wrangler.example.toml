@@ -100,3 +100,8 @@ migrations_dir = "migrations"
 #                           the API key secret), distinct from every lane
 #   PADDLE_PRICE_PLAN_MAP   optional var; JSON {"pri_...":"solo",...}
 #   RAZORPAY_PLAN_PLAN_MAP  optional var; JSON {"plan_...":"solo",...}
+
+# Optional inbuilt AI (docs/ai-draft.md): uncomment [ai] binding="AI".
+# [ai]
+# binding = "AI"
+# Env names: AI_DRAFT_ENABLED AI_DRAFT_PROVIDER AI_DRAFT_ALLOWED_PROVIDERS AI_DRAFT_MODEL AI_DRAFT_DAILY_CAP AI_DRAFT_KILL_SWITCH GEMINI_API_KEY GEMINI_PAID_TIER_ACK OPENROUTER_API_KEY OPENROUTER_ZDR BYOK_API_KEY BYOK_BASE_URL BYOK_MODEL CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_API_TOKEN

@@ -20,6 +20,11 @@ first, secrets as Secret bindings, distinct approval token).
   Paddle MoR international, Dodo backup, Stripe not now), fees, FEMA/GST
   notes, Paddle fallback design, go-live steps.
 
+## [2.21.0] — 2027-01-02
+- Legal research pack: Google GBP/OAuth incl. hosted-MCP restriction, FTC/Google review rules, DPDP/GDPR, GST/export/MoR, AI disclosure, WhatsApp; P0/P1 gates, not legal advice.
+- Inbuilt AI draft engine gated off: Workers AI default, Gemini/OpenRouter/BYOK, PII redaction, guardrails, evals; human approval always.
+- Mobile-first PWA: manifest, offline shell (never caches auth/API), install, bottom nav, gated push; TWA/Capacitor verdict.
+
 ## [2.20.0] — 2027-01-02
 - Dashboard Posts operator: `GET /api/dashboard/clients/{id}/posts`
   (binding-enforced, audited) surfacing scheduled + published posts merged,

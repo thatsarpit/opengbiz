@@ -19,6 +19,7 @@
 // - Client JS builds DOM with textContent only (no innerHTML anywhere).
 import { APP_NAME, APP_TAGLINE, VERSION } from "./config.mjs";
 import { DASHBOARD_CSS, esc } from "./dashboard.mjs";
+import { PWA_HEAD, PWA_CSS, bottomNavHtml } from "./pwa.mjs";
 import { summarizeReviews, compactReview } from "./gbp.mjs";
 import { bulkDrafts, TEMPLATE_CATALOG } from "./templates.mjs";
 import { listProposals } from "./proposals.mjs";
@@ -36,7 +37,7 @@ const SEC_HEADERS = { "x-content-type-options": "nosniff", "referrer-policy": "n
   "strict-transport-security": "max-age=31536000; includeSubDomains",
   "permissions-policy": "camera=(), microphone=(), geolocation=()" };
 export const APP_CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; " +
-  "connect-src 'self'; img-src data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+  "connect-src 'self'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 const json = (o, s = 200, extra = {}) => new Response(JSON.stringify(o),
   { status: s, headers: { "content-type": "application/json", ...SEC_HEADERS, ...extra } });
 const htmlRes = (body, s = 200) => new Response(body,
@@ -343,9 +344,9 @@ function shell(title, main) {
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow">
-<title>${esc(title)} — ${esc(APP_NAME)}</title><style>${DASHBOARD_CSS}</style></head>
+<title>${esc(title)} — ${esc(APP_NAME)}</title>${PWA_HEAD}<style>${DASHBOARD_CSS}${PWA_CSS}</style></head>
 <body><a class="skip" href="#main">Skip to content</a>${main}
-<script src="/app.js" defer></script></body></html>`;
+<script src="/app.js" defer></script><script src="/pwa.js" defer></script></body></html>`;
 }
 export function loginHtml() {
   return shell("Sign in", `<main id="main" style="max-width:26rem;margin:8vh auto;padding:0 1rem">
@@ -463,6 +464,7 @@ export function liveAppHtml() {
     <footer>${esc(APP_NAME)} — ${esc(APP_TAGLINE)} Every reply, post and profile edit is approved
     by a person before it goes live. Not affiliated with Google.</footer>
   </main></div>
+  ${bottomNavHtml()}
   <div class="palette-backdrop" id="palette" hidden>
     <div class="palette" role="dialog" aria-modal="true" aria-label="Search dashboard">
       <label class="sr-only" for="palette-input">Search sections and clients</label>

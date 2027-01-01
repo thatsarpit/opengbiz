@@ -158,7 +158,7 @@ th,td{padding:11px 10px;font-size:13.5px}.flow{grid-template-columns:1fr}
 .sticky-wa{display:flex;transform:translateY(90px);transition:transform .5s var(--spring);position:fixed;left:14px;right:14px;bottom:14px;z-index:15;box-shadow:0 12px 32px -10px rgba(0,0,0,.4)}}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*::before,*::after{animation-duration:.001s!important;animation-iteration-count:1!important;transition-duration:.001s!important}
 .js .reveal,.js .hero-in{opacity:1;transform:none}.track{animation:none;flex-wrap:wrap;width:auto}}
-</style></head><body>
+</style><link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/icons/apple-touch-icon.png"></head><body>
 <a class="skip" href="#main">Skip to content</a>
 <header id="hdr"><div class="wrap bar"><a class="logo" href="/">${MARK}${APP_NAME}</a>
 <nav aria-label="Primary"><a href="#product">Product</a><a href="#how">How it works</a><a href="#pricing">Pricing</a><a href="#agents">Agents</a><a href="/docs">Docs</a><a href="${GH}">GitHub</a><a class="btn wa" href="${WA}">WhatsApp us</a></nav></div></header>

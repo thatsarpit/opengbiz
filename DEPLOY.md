@@ -365,3 +365,7 @@ not a rollback step.
 `node scripts/preview.mjs && CHROME_BIN=/path/to/chrome node scripts/capture-screenshots.mjs`
 writes demo-data dashboard PNGs to `assets/` (labelled demo in the UI itself).
 Never fake a screenshot; if no browser is available, leave the PNG out.
+
+## Inbuilt AI drafts (optional, gated off)
+
+Names only: `AI_DRAFT_ENABLED`, `AI_DRAFT_PROVIDER`, `AI_DRAFT_ALLOWED_PROVIDERS`, `AI_DRAFT_MODEL`, `AI_DRAFT_DAILY_CAP`, `AI_DRAFT_KILL_SWITCH`, `GEMINI_API_KEY`, `GEMINI_PAID_TIER_ACK`, `OPENROUTER_API_KEY`, `OPENROUTER_ZDR`, `BYOK_API_KEY`, `BYOK_BASE_URL`, `BYOK_MODEL`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`. Workers AI needs `[ai] binding = "AI"`. See `docs/ai-draft.md`; human approval always.
