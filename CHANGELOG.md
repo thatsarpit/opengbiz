@@ -6,6 +6,22 @@ semantic versioning. A code release is not a deployment: upgrading a live
 Worker additionally requires the pre-deploy gate in `DEPLOY.md` (migrations
 first, secrets as Secret bindings, distinct approval token).
 
+## [2.26.0] — 2027-01-02
+
+### Added
+- One-click exit bundle (`src/exit-bundle.mjs`): the operator's own
+  settings/templates/rules/workflow notes in one checksummed JSON file
+  (the builder also carries a client list, ids/labels only, and aggregate
+  report snapshots when a caller supplies them) —
+  with a SHA-256 manifest, includes/excludes lists and a revoke/delete
+  checklist. `verifyExitBundle` fails closed on checksum mismatch,
+  secret-looking fields or a newer format; secrets and reviewer text are
+  stripped by allowlist at build time. Dashboard Settings gains
+  "Download exit bundle", and Import settings now also accepts an exit
+  bundle. Research: `docs/research/2027-01-02-anti-contract.md` —
+  cancellation/lock-in is a leading documented complaint against
+  incumbent review suites, so "no lock-in" is now a verifiable file.
+
 ## [2.25.0] — 2027-01-02
 
 ### Added

@@ -1344,6 +1344,21 @@ function selectOf(options, value) { var sel = h("select", "input");
 function cleanImportedSettings(data) {
   if (!data || typeof data !== "object" || Array.isArray(data)) return null;
   var prefsIn, templatesIn, rulesIn, metaIn, dropped = 0;
+  if (data.format === "opengbiz-exit") {
+    if (data.format_version !== 1 || !data.settings ||
+        typeof data.settings !== "object" || Array.isArray(data.settings))
+      return null;
+    var secretKey = /(token|secret|password|passwd|pwd|api[_-]?key|authorization|credential|private[_-]?key|signing[_-]?key|encryption[_-]?key|bearer|cookie|session|jwt|refresh|access[_-]?key)/i;
+    var scan = function (v, depth) {
+      if (depth > 32) return true;
+      if (Array.isArray(v)) return v.some(function (x) { return scan(x, depth + 1); });
+      if (v && typeof v === "object") return Object.keys(v).some(function (k) {
+        return k === "__proto__" || k === "constructor" || k === "prototype" ||
+          secretKey.test(k) || scan(v[k], depth + 1); });
+      return false; };
+    if (scan(data, 0)) return null;
+    data = data.settings;
+  }
   if (data.format === "opengbiz-settings") {
     if (!Number.isInteger(data.format_version) || data.format_version < 1 ||
         data.format_version > 1) return null;
@@ -1465,6 +1480,59 @@ function renderSettings() {
     toast("Settings exported. Your templates, voice and rules are yours to keep." +
       (clean.dropped ? " " + clean.dropped + " invalid item(s) were left out." : "")); });
   row.appendChild(exp);
+  var exitBtn = h("button", "btn btn-outline", "Download exit bundle (settings, checksummed)");
+  exitBtn.type = "button";
+  exitBtn.title = "One file with your settings, templates, rules and workflow notes, a SHA-256 manifest and a leave-any-time checklist. No credential fields by design.";
+  exitBtn.addEventListener("click", function () {
+    if (!window.crypto || !crypto.subtle) {
+      toast("Checksummed export needs a secure (https or localhost) page.", true); return; }
+    var clean = cleanImportedSettings({ format: "opengbiz-settings", format_version: 1,
+      preferences: prefs, templates: customTemplates, rules: draftRules,
+      review_meta: reviewMeta });
+    var settings = { format: "opengbiz-settings", format_version: 1,
+      exported_at: new Date().toISOString(), app: "OpenGBiz",
+      preferences: clean.preferences, templates: clean.templates,
+      rules: clean.rules, review_meta: clean.review_meta,
+      note: "Portable OpenGBiz settings. Importing never posts anything." };
+    var sections = { settings: settings, clients: [], report_snapshots: [] };
+    var canonical = function (v) {
+      if (v === null || typeof v !== "object") return JSON.stringify(v);
+      if (Array.isArray(v)) return "[" + v.map(canonical).join(",") + "]";
+      return "{" + Object.keys(v).sort().map(function (k) {
+        return JSON.stringify(k) + ":" + canonical(v[k]); }).join(",") + "}"; };
+    Promise.all(Object.keys(sections).map(function (name) {
+      var text = canonical(sections[name]);
+      return crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))
+        .then(function (buf) { return { section: name,
+          sha256: Array.from(new Uint8Array(buf)).map(function (b) {
+            return b.toString(16).padStart(2, "0"); }).join(""),
+          bytes: new TextEncoder().encode(text).length }; });
+    })).then(function (manifest) {
+      download("opengbiz-exit-bundle.json", JSON.stringify({
+        format: "opengbiz-exit", format_version: 1,
+        exported_at: settings.exported_at, app: "OpenGBiz", manifest: manifest,
+        counts: { templates: clean.templates.length, rules: clean.rules.length,
+          review_meta: Object.keys(clean.review_meta).length, clients: 0,
+          report_snapshots: 0 },
+        includes: ["preferences and brand voice", "reply templates",
+          "auto-draft rules", "review workflow metadata"],
+        excludes: ["Google tokens and credentials",
+          "passwords, API keys and bearer tokens",
+          "reviewer names/comments (they stay in Google)",
+          "payment card details"],
+        checklist: [
+          "Keep this file somewhere safe; it contains your templates, voice, rules and workflow notes.",
+          "Re-import any time: dashboard Settings -> Import settings, hosted or self-hosted.",
+          "Revoke Google access when you are ready: Google Account -> Third-party access -> remove OpenGBiz.",
+          "Ask us to delete hosted data, or delete your self-hosted D1 database and Worker secrets yourself.",
+          "Nothing in this file can post, reply or charge you; it contains no credential fields by design — still check your own notes/templates before sharing it."],
+        settings: settings, clients: [], report_snapshots: [] }, null, 2),
+        "application/json");
+      toast("Exit bundle downloaded. Yours to keep, verify and re-import — no lock-in." +
+        (clean.dropped ? " " + clean.dropped + " invalid item(s) were left out." : ""));
+    }).catch(function () { toast("Could not build the exit bundle.", true); });
+  });
+  row.appendChild(exitBtn);
   var impLabel = h("label", "btn btn-outline", "Import settings");
   var imp = h("input"); imp.type = "file"; imp.accept = "application/json,.json";
   imp.setAttribute("aria-label", "Import OpenGBiz settings JSON");
@@ -1472,12 +1540,42 @@ function renderSettings() {
   imp.addEventListener("change", function () {
     var file = imp.files && imp.files[0]; imp.value = "";
     if (!file) return;
-    if (file.size > 512 * 1024) { toast("Settings file is larger than 512 KB.", true); return; }
+    if (file.size > 2 * 1024 * 1024) { toast("Settings/exit file is larger than 2 MB.", true); return; }
     file.text().then(function (text) {
       var parsed;
       try { parsed = JSON.parse(text); } catch (e) { toast("That file is not valid JSON.", true); return; }
       var clean = cleanImportedSettings(parsed);
-      if (!clean) { toast("Not an OpenGBiz settings file, or a newer format than this version supports.", true); return; }
+      if (!clean) { toast("Not an OpenGBiz settings/exit file, a newer format, or it contains secret-looking fields.", true); return; }
+      if (parsed.format === "opengbiz-exit") {
+        if (!window.crypto || !crypto.subtle) {
+          toast("Verifying an exit bundle needs a secure (https or localhost) page.", true); return; }
+        var sections = ["settings", "clients", "report_snapshots"];
+        var manifest = Array.isArray(parsed.manifest) ? parsed.manifest : [];
+        var covered = {};
+        manifest.forEach(function (e) { if (e && e.section) covered[e.section] = e; });
+        if (manifest.length !== 3 || sections.some(function (n) {
+            return !covered[n] || !(n in parsed); })) {
+          toast("Exit bundle manifest does not cover every section; refusing it.", true); return; }
+        var canonical = function (v) {
+          if (v === null || typeof v !== "object") return JSON.stringify(v);
+          if (Array.isArray(v)) return "[" + v.map(canonical).join(",") + "]";
+          return "{" + Object.keys(v).sort().map(function (k) {
+            return JSON.stringify(k) + ":" + canonical(v[k]); }).join(",") + "}"; };
+        Promise.all(sections.map(function (name) {
+          return crypto.subtle.digest("SHA-256",
+            new TextEncoder().encode(canonical(parsed[name])))
+            .then(function (buf) { return Array.from(new Uint8Array(buf))
+              .map(function (b) { return b.toString(16).padStart(2, "0"); }).join(""); });
+        })).then(function (hashes) {
+          if (sections.some(function (n, i) { return covered[n].sha256 !== hashes[i]; })) {
+            toast("Exit bundle checksum mismatch — the file changed after export. Refusing it.", true);
+            return; }
+          finishImport(clean);
+        }).catch(function () { toast("Could not verify the exit bundle.", true); });
+        return;
+      }
+      finishImport(clean);
+      function finishImport(clean) {
       var summary = "Replace settings in this browser with " + clean.templates.length +
         " template(s), " + clean.rules.length + " auto-draft rule(s) and " +
         Object.keys(clean.review_meta).length + " review workflow entries?\n" +
@@ -1497,6 +1595,7 @@ function renderSettings() {
       if (!saved) { toast("Imported for this session, but browser storage is full — settings may not survive reload.", true); return; }
       toast("Settings imported in this browser." +
         (clean.dropped ? " " + clean.dropped + " invalid/duplicate item(s) were dropped." : ""));
+      }
     }).catch(function () { toast("Could not read that file.", true); });
   });
   row.appendChild(impLabel); card.appendChild(row);
