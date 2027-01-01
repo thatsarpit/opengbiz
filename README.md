@@ -59,7 +59,7 @@ it on first use. Then open:
 
 | URL | What you get |
 |---|---|
-| `http://localhost:8787/health` | `{"ok":true,"service":"gbp-api","app":"OpenGBiz","version":"2.24.0",...}` |
+| `http://localhost:8787/health` | `{"ok":true,"service":"gbp-api","app":"OpenGBiz","version":"2.25.0",...}` |
 | `http://localhost:8787/demo` | Sample weekly report JSON (fictional café) |
 | `http://localhost:8787/dashboard` | Dashboard UI on sample data |
 | `http://localhost:8787/docs` | Built-in tool/endpoint docs page |
@@ -332,7 +332,7 @@ set your secrets. The manual path below is short and is the tested shape.
 4. **Deploy and verify.**
    ```sh
    npx wrangler deploy
-   curl -s https://<your-worker>/health   # expect {"ok":true,...,"version":"2.24.0"}
+   curl -s https://<your-worker>/health   # expect {"ok":true,...,"version":"2.25.0"}
    ```
    Then open `/demo` and `/dashboard` on your Worker URL, and register
    `https://<your-worker>/mcp` with the bearer header in your MCP client.
@@ -408,7 +408,7 @@ than trusting a table here.
 
 ## Known limits
 
-Current as of v2.24.0 (2027-01-02). Verified locally with the test suite and
+Current as of v2.25.0 (2027-01-02). Verified locally with the test suite and
 direct demo endpoint/tool exercise; not yet verified against a live public
 deployment.
 

@@ -35,6 +35,7 @@ import { privacyHtml, termsHtml, robotsTxt, sitemapXml, FAVICON_SVG } from "./le
 import { BENCHMARK_PATHS, benchmarkHtml } from "./benchmarks.mjs";
 import { handleDashboardRoute } from "./dashboard-api.mjs";
 import { handlePwaRoute } from "./pwa.mjs";
+import { listTemplatePacks, templatePackBundle } from "./template-packs.mjs";
 import { reviewRequestKit, REVIEW_REQUEST_LANGUAGES } from "./review-request.mjs";
 import { handleTenantRoute, handleBillingWebhookRoute } from "./tenant-api.mjs";
 import { tenancyEnabled } from "./tenancy.mjs";
@@ -1127,7 +1128,7 @@ export default {
   try {
     const url = new URL(req.url);
     const path = url.pathname;
-    const getOnly = ["/", "/start", "/pricing", "/login", "/launches", "/connect", "/oauth/callback", "/demo", "/dashboard", "/app", "/docs", "/openapi.json", "/health", "/gbp", "/gbp/privacy", "/privacy", "/terms", "/robots.txt", "/sitemap.xml", "/favicon.svg", "/api/pricing", ...BENCHMARK_PATHS];
+    const getOnly = ["/", "/start", "/pricing", "/login", "/launches", "/connect", "/oauth/callback", "/demo", "/dashboard", "/app", "/docs", "/openapi.json", "/health", "/gbp", "/gbp/privacy", "/privacy", "/terms", "/robots.txt", "/sitemap.xml", "/favicon.svg", "/api/pricing", "/api/template-packs", ...BENCHMARK_PATHS];
     const postOnly = ["/api/checkout/razorpay", "/api/webhooks/razorpay", "/pubsub", "/approvals", "/connect-link", "/client-bindings", "/scoped-tokens", CRON_PATH];
     const proposalAction = path.match(/^\/proposals\/([A-Za-z0-9-]{1,64})\/(approve|reject)$/);
     const disconnectPath = path.match(/^\/clients\/([a-z0-9][a-z0-9-]{0,63})\/disconnect$/);
@@ -1449,6 +1450,16 @@ export default {
       const country = preview && /^[A-Za-z]{2}$/.test(preview) ? preview : (req.cf?.country || null);
       return json({ ...pricingForCountry(country), preview: Boolean(preview),
         checkout_live: razorpayConfigured(env) || paddleConfigured(env) }); }
+    if (path === "/api/template-packs") { // public starter packs; applying never posts
+      return json({ packs: listTemplatePacks(),
+        note: "Starter template packs as portable settings bundles. Applying a pack only changes settings; a human approves exact text before anything posts." }); }
+    const packPath = path.match(/^\/api\/template-packs\/([a-z0-9-]{1,40})$/);
+    if (packPath) {
+      if (req.method !== "GET")
+        return json({ error: { code: "method_not_allowed", message: "GET only", retryable: false } }, 405, { allow: "GET" });
+      const bundle = templatePackBundle(packPath[1]);
+      if (!bundle) return json({ error: { code: "not_found", message: "unknown template pack", retryable: false } }, 404);
+      return json(bundle); }
     if (path === "/api/checkout/razorpay") {
       const gate = rateGate(limiters.approvals, req); if (gate) return gate;
       if (!razorpayConfigured(env))

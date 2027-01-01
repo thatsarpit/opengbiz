@@ -1,0 +1,83 @@
+{
+  "format": "opengbiz-settings",
+  "format_version": 1,
+  "exported_at": "2027-01-01T19:58:44.032Z",
+  "app": "OpenGBiz",
+  "preferences": {
+    "theme": "system",
+    "density": "comfortable",
+    "accent": "neutral",
+    "default_filter": "all",
+    "default_sort": "priority",
+    "tone": "professional",
+    "language": "en",
+    "brand_name": "",
+    "signoff": "",
+    "notify_new_review": true,
+    "notify_low_star": true,
+    "notify_weekly_report": true,
+    "notify_channel": "email"
+  },
+  "templates": [
+    {
+      "id": "clinic-praise",
+      "name": "Clinic praise",
+      "body": "Thank you {name}. We are glad your visit to {business} went well and appreciate you trusting us with your care.",
+      "language": "en",
+      "min_stars": 4,
+      "max_stars": 5
+    },
+    {
+      "id": "clinic-staff",
+      "name": "Staff praise",
+      "body": "Thank you {name}. We will pass your kind words to the team at {business} — they will be glad to hear them.",
+      "language": "en",
+      "min_stars": 4,
+      "max_stars": 5
+    },
+    {
+      "id": "clinic-mixed",
+      "name": "Mixed visit",
+      "body": "Thank you for the feedback, {name}. We are glad parts of your visit went well and we are reviewing what could be better at {business}.",
+      "language": "en",
+      "min_stars": 3,
+      "max_stars": 4
+    },
+    {
+      "id": "clinic-sorry",
+      "name": "Sorry, please talk to us",
+      "body": "Sorry {name}, we are concerned to read this. Please contact {business} directly so we can understand what happened and help.",
+      "language": "en",
+      "min_stars": 1,
+      "max_stars": 3
+    },
+    {
+      "id": "clinic-wait",
+      "name": "Long wait apology",
+      "body": "Sorry for the wait, {name}. We know your time matters and we are working on our scheduling at {business}.",
+      "language": "en",
+      "min_stars": 1,
+      "max_stars": 3
+    }
+  ],
+  "rules": [
+    {
+      "min_stars": 1,
+      "max_stars": 3,
+      "keyword": "wait",
+      "template_id": "clinic-wait"
+    },
+    {
+      "min_stars": 1,
+      "max_stars": 3,
+      "template_id": "clinic-sorry"
+    },
+    {
+      "min_stars": 4,
+      "max_stars": 5,
+      "template_id": "clinic-praise"
+    }
+  ],
+  "review_meta": {},
+  "note": "Portable OpenGBiz settings. Importing never posts anything: auto-draft rules only choose a draft and a human approves exact text."
+}

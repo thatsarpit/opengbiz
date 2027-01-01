@@ -6,6 +6,19 @@ semantic versioning. A code release is not a deployment: upgrading a live
 Worker additionally requires the pre-deploy gate in `DEPLOY.md` (migrations
 first, secrets as Secret bindings, distinct approval token).
 
+## [2.25.0] — 2027-01-02
+
+### Added
+- Starter template packs for agencies: café & restaurant, clinic & dental,
+  salon & spa, and trades & home services (`src/template-packs.mjs`), each a
+  portable `opengbiz-settings` bundle of guardrail-clean reply templates and
+  auto-draft rules. Public `GET /api/template-packs` and
+  `GET /api/template-packs/{id}`, dashboard Settings gallery with preview
+  confirm and merge (operator brand/sign-off/settings always kept), example
+  JSON in `examples/template-packs/`. Applying a pack never posts anything;
+  exact-text human approval still gates every reply. Research:
+  `docs/research/2027-01-02-template-packs.md`.
+
 ## [2.24.0] — 2027-01-02
 
 ### Added

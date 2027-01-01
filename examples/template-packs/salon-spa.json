@@ -1,0 +1,69 @@
+{
+  "format": "opengbiz-settings",
+  "format_version": 1,
+  "exported_at": "2027-01-01T19:58:44.032Z",
+  "app": "OpenGBiz",
+  "preferences": {
+    "theme": "system",
+    "density": "comfortable",
+    "accent": "neutral",
+    "default_filter": "all",
+    "default_sort": "priority",
+    "tone": "warm",
+    "language": "auto",
+    "brand_name": "",
+    "signoff": "",
+    "notify_new_review": true,
+    "notify_low_star": true,
+    "notify_weekly_report": true,
+    "notify_channel": "email"
+  },
+  "templates": [
+    {
+      "id": "salon-praise",
+      "name": "Salon praise",
+      "body": "Thank you {name}! So glad you loved your visit to {business}. See you next time.",
+      "language": "en",
+      "min_stars": 4,
+      "max_stars": 5
+    },
+    {
+      "id": "salon-stylist",
+      "name": "Stylist praise",
+      "body": "Thank you {name}! We will make sure your stylist at {business} reads this. Glad you are happy with the result.",
+      "language": "en",
+      "min_stars": 4,
+      "max_stars": 5
+    },
+    {
+      "id": "salon-mixed",
+      "name": "Mixed visit",
+      "body": "Thank you for telling us, {name}. Glad some of it worked and sorry the rest did not. We would love to get it right next time at {business}.",
+      "language": "en",
+      "min_stars": 3,
+      "max_stars": 4
+    },
+    {
+      "id": "salon-sorry",
+      "name": "Sorry, we will fix it",
+      "body": "Sorry {name}, this is not the standard we aim for at {business}. Please tell us what went wrong so we can put it right.",
+      "language": "en",
+      "min_stars": 1,
+      "max_stars": 3
+    }
+  ],
+  "rules": [
+    {
+      "min_stars": 1,
+      "max_stars": 3,
+      "template_id": "salon-sorry"
+    },
+    {
+      "min_stars": 4,
+      "max_stars": 5,
+      "template_id": "salon-praise"
+    }
+  ],
+  "review_meta": {},
+  "note": "Portable OpenGBiz settings. Importing never posts anything: auto-draft rules only choose a draft and a human approves exact text."
+}

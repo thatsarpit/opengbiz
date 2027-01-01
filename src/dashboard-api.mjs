@@ -1499,7 +1499,45 @@ function renderSettings() {
         (clean.dropped ? " " + clean.dropped + " invalid/duplicate item(s) were dropped." : ""));
     }).catch(function () { toast("Could not read that file.", true); });
   });
-  row.appendChild(impLabel); card.appendChild(row); el.appendChild(card);
+  row.appendChild(impLabel); card.appendChild(row);
+  var packsBox = h("div"); packsBox.style.marginTop = "1rem";
+  packsBox.appendChild(h("p", "muted small",
+    "Starter template packs: preview a vertical pack and merge it into your templates. Your brand, sign-off and settings stay yours. Applying a pack never posts anything."));
+  var packsList = h("div", "row"); packsBox.appendChild(packsList); card.appendChild(packsBox);
+  fetch("/api/template-packs").then(function (r) { return r.json(); }).then(function (data) {
+    (data.packs || []).forEach(function (pack) {
+      var b = h("button", "btn btn-outline",
+        pack.name + " (" + pack.template_count + " templates)");
+      b.type = "button"; b.title = pack.description;
+      b.addEventListener("click", function () {
+        fetch("/api/template-packs/" + pack.id).then(function (r) { return r.json(); })
+        .then(function (bundle) {
+          var clean = cleanImportedSettings(bundle);
+          if (!clean) { toast("That pack could not be read.", true); return; }
+          var summary = "Merge the " + pack.name + " pack into your templates?\n" +
+            clean.templates.length + " template(s), " + clean.rules.length +
+            " auto-draft rule(s). Your brand, sign-off and settings are kept.\n" +
+            "Templates: " + clean.templates.map(function (t) { return t.name; }).join(", ") + "\n" +
+            "Applying never posts anything.";
+          if (!window.confirm(summary)) return;
+          var ids = {}; clean.templates.forEach(function (t) { ids[t.id] = true; });
+          customTemplates = clean.templates.concat(
+            customTemplates.filter(function (t) { return !ids[t.id]; })).slice(0, 100);
+          var seen = {}; draftRules.forEach(function (r) { seen[JSON.stringify(r)] = true; });
+          clean.rules.forEach(function (r) {
+            if (!seen[JSON.stringify(r)]) draftRules.push(r); });
+          draftRules = draftRules.slice(0, 50);
+          var saved = lsSet("opengbiz-templates", customTemplates) &&
+            lsSet("opengbiz-draft-rules", draftRules);
+          renderSettings(); renderTemplates();
+          toast(saved ? pack.name + " pack merged. Edit any template before use." :
+            "Pack merged for this session, but browser storage is full.", !saved);
+        }).catch(function () { toast("Could not load that pack.", true); });
+      });
+      packsList.appendChild(b);
+    });
+  }).catch(function () { packsList.appendChild(h("span", "muted small", "Template packs unavailable right now.")); });
+  el.appendChild(card);
 }
 function renderTemplates() {
   var el = body("templates"); if (!el) return; clear(el); setBusy("templates", false);
