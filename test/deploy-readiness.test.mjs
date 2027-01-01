@@ -141,3 +141,11 @@ test("version consistency: package.json, config, changelog", () => {
   assert.match(changelog, /## \[2\.7\.0\]/);
   assert.ok(changelog.includes(`## [${pkg.version}]`));
 });
+
+test("executor example: approval rule prompts unless readOnlyHint, propose exempt", () => {
+  const src = read("examples/executor-gbp-manager/index.ts");
+  assert.match(src, /gbp_propose_write/);
+  assert.match(src, /gbp_list_proposals/);
+  assert.match(src, /readOnlyHint === true \? undefined : always\(\)/);
+  assert.doesNotMatch(src, /destructiveHint === true \? always/);
+});
