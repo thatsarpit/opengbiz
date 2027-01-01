@@ -1,6 +1,6 @@
 // Multi-tenancy foundation (commercial hosted mode). GATED OFF by default:
 // nothing here is reachable unless TENANCY_ENABLED === "true" AND the draft
-// migration (migrations-draft/0011_tenancy_billing.sql) has been reviewed and
+// migration (migrations-draft/0012_tenancy_billing.sql) has been reviewed and
 // applied. Self-host / operator mode is unchanged.
 //
 // Invariants (docs/multi-tenancy.md):
@@ -177,7 +177,7 @@ const isMissingTableOrColumn = e =>
   /no such (table|column)|has no (table|column)/i.test(String(e?.message || e));
 export function tenancyMigrationError() {
   const e = new TenantError("migration_required",
-    "tenancy tables unavailable: review and apply migrations-draft/0011_tenancy_billing.sql first", 503);
+    "tenancy tables unavailable: review and apply migrations-draft/0012_tenancy_billing.sql first", 503);
   return e;
 }
 

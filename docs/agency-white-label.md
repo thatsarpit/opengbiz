@@ -1,9 +1,10 @@
 # Agency white-label spec
 
-Status: **spec only, gated hosted layer.** Self-hosted MIT core stays
-free; white-label + hosted WhatsApp approval + custom domain are the
-paid layer. Tenancy foundation exists gated off (see
-`multi-tenancy.md`); branding/domains/client links are build.
+Status: **foundation built gated (v2.23.0), not wired in.** `src/white-label.mjs`
+implements branding validation, tenant slugs, signed client approval links
+and quorum policy with tests; nothing is served until hosted tenancy gates
+pass. Self-hosted MIT core stays free; white-label + hosted WhatsApp
+approval + custom domain are the paid layer. Custom domains remain build.
 
 ## Branding
 

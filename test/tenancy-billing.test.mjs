@@ -135,7 +135,7 @@ function sqliteEnv(over = {}) {
     db.exec(readFileSync(new URL(`../migrations/${f}.sql`, import.meta.url), "utf8"));
   }
   db.exec(readFileSync(new URL(
-    "../migrations-draft/0011_tenancy_billing.sql", import.meta.url), "utf8"));
+    "../migrations-draft/0012_tenancy_billing.sql", import.meta.url), "utf8"));
   const env = { DB: { prepare: sql => ({ args: [],
       bind(...a) { this.args = a; return this; },
       async first() { return db.prepare(sql).get(...this.args) ?? null; },
@@ -196,7 +196,7 @@ const req = (path, { token, cookie, method = "GET", body, headers = {} } = {}) =
 test("tenancy: draft migration applies, org isolation in SQL, legacy invisible",
   { skip }, async () => {
     assert.equal(existsSync(new URL(
-      "../migrations/0011_tenancy_billing.sql", import.meta.url)), false,
+      "../migrations/0012_tenancy_billing.sql", import.meta.url)), false,
       "draft must not be picked up by wrangler migrations apply");
     const { db, env } = sqliteEnv({ TENANCY_ENABLED: "true" });
     const tokens = await seedTenants(db, env);

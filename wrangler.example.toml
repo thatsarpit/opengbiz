@@ -105,3 +105,18 @@ migrations_dir = "migrations"
 # [ai]
 # binding = "AI"
 # Env names: AI_DRAFT_ENABLED AI_DRAFT_PROVIDER AI_DRAFT_ALLOWED_PROVIDERS AI_DRAFT_MODEL AI_DRAFT_DAILY_CAP AI_DRAFT_KILL_SWITCH GEMINI_API_KEY GEMINI_PAID_TIER_ACK OPENROUTER_API_KEY OPENROUTER_ZDR BYOK_API_KEY BYOK_BASE_URL BYOK_MODEL CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_API_TOKEN
+#   WHATSAPP_ENABLED / WHATSAPP_MODE / WHATSAPP_PROVIDER /
+#   WHATSAPP_DAILY_CAP_PER_APPROVER / WHATSAPP_ALLOWLIST_TENANTS
+#                   optional vars; WhatsApp approval surface, gated OFF
+#                   (docs/whatsapp-approval.md). Leave unset/false.
+#   META_WA_ACCESS_TOKEN / META_WA_APP_SECRET / META_WA_VERIFY_TOKEN
+#                   optional secrets; Meta WhatsApp provider (gated)
+#   YCLOUD_API_KEY / YCLOUD_WEBHOOK_SECRET
+#                   optional secrets; YCloud WhatsApp provider (gated)
+#   BETTER_AUTH_ENABLED optional var; exactly "true" enables hosted tenant
+#                   login once merged (docs/better-auth-merge.md). Gated OFF.
+#   BETTER_AUTH_SECRET / BETTER_AUTH_URL
+#                   secret (>=32 chars) + https origin for Better Auth
+#   GOOGLE_AUTH_CLIENT_ID / GOOGLE_AUTH_CLIENT_SECRET
+#                   optional; login-only Google OAuth client, MUST differ
+#                   from the GBP GOOGLE_CLIENT_ID connect client

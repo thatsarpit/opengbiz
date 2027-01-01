@@ -11,7 +11,7 @@
 //   CRON_BEARER_TOKEN (optional, >=32 chars, distinct from every other token;
 //   enables POST /internal/cron/run-scheduled for external schedulers).
 //   Commercial tenancy/billing (optional, gated OFF by default):
-//   TENANCY_ENABLED="true" + draft migration 0011 enables tenant sessions;
+//   TENANCY_ENABLED="true" + draft migration 0012 enables tenant sessions;
 //   BILLING_WEBHOOKS_ENABLED="true" + PADDLE_WEBHOOK_SECRET /
 //   RAZORPAY_WEBHOOK_SECRET (distinct from every lane above) enables the
 //   webhook receivers. No provider API keys are used by this Worker.
@@ -32,6 +32,7 @@ import { pricingForCountry } from "./pricing.mjs";
 import { razorpayConfigured, paddleConfigured, createRazorpaySubscription, handleRazorpayWebhook } from "./payments.mjs";
 import { startHtml } from "./start.mjs";
 import { privacyHtml, termsHtml, robotsTxt, sitemapXml, FAVICON_SVG } from "./legal.mjs";
+import { BENCHMARK_PATHS, benchmarkHtml } from "./benchmarks.mjs";
 import { handleDashboardRoute } from "./dashboard-api.mjs";
 import { handlePwaRoute } from "./pwa.mjs";
 import { reviewRequestKit, REVIEW_REQUEST_LANGUAGES } from "./review-request.mjs";
@@ -64,10 +65,13 @@ const WRITE_TOOLS = new Set(["gbp_reply_review","gbp_delete_reply","gbp_create_p
 const DESTRUCTIVE_TOOLS = new Set(["gbp_delete_reply","gbp_delete_post","gbp_delete_media","gbp_disconnect_client"]);
 const LOCAL_ONLY_TOOLS = new Set(["gbp_health","gbp_list_clients","gbp_client_status","gbp_token_alerts","gbp_list_proposals","gbp_list_scheduled_posts","gbp_reply_templates","gbp_list_report_snapshots"]);
 const INTERNAL_WRITE_TOOLS = new Set(["gbp_set_client_voice","gbp_cancel_scheduled_post","gbp_propose_write","gbp_save_report_snapshot"]);
-function toolAnnotations(name) {
+function toolAnnotations(name, title) {
   const write = WRITE_TOOLS.has(name) || INTERNAL_WRITE_TOOLS.has(name);
-  return { readOnlyHint: !write, destructiveHint: DESTRUCTIVE_TOOLS.has(name),
-    idempotentHint: !write, openWorldHint: !LOCAL_ONLY_TOOLS.has(name) };
+  // Bounded to the connected GBP account(s): openWorldHint false, except the
+  // competitor snapshot which reads caller-supplied public data. Directory
+  // rules want title + every hint explicit on every tool.
+  return { title, readOnlyHint: !write, destructiveHint: DESTRUCTIVE_TOOLS.has(name),
+    idempotentHint: !write, openWorldHint: name === "gbp_competitor_snapshot" };
 }
 const OPT = ["approval_id","summary_only","limit","offset","unreplied_only","metrics","account_location",
   "location","label","days","voice","competitors","you","start","end","start_month","end_month","status","update_mask","account",
@@ -116,7 +120,7 @@ const TOOLS = [
   properties:Object.fromEntries(Object.entries(props).map(([k,v])=>[k,{type:v==="array"?"array":v==="boolean"?"boolean":v==="number"?"number":v==="object"?"object":"string"}])),
   required:Object.keys(props).filter(k=>!OPT.includes(k))},
   title:name.replace(/^gbp_/,"").replace(/_/g," ").replace(/\b\w/g,c=>c.toUpperCase()),
-  annotations:toolAnnotations(name)}));
+  annotations:toolAnnotations(name, name.replace(/^gbp_/,"").replace(/_/g," ").replace(/\b\w/g,c=>c.toUpperCase()))}));
 const SUPPORTED_TOOLS = new Set(TOOLS.map(t => t.name));
 // Exact top-level keys each approval-gated write may carry (approval_id is added
 // only at execution time, never inside the approved payload). Unknown keys are
@@ -1123,7 +1127,7 @@ export default {
   try {
     const url = new URL(req.url);
     const path = url.pathname;
-    const getOnly = ["/", "/start", "/pricing", "/login", "/launches", "/connect", "/oauth/callback", "/demo", "/dashboard", "/app", "/docs", "/openapi.json", "/health", "/gbp", "/gbp/privacy", "/privacy", "/terms", "/robots.txt", "/sitemap.xml", "/favicon.svg", "/api/pricing"];
+    const getOnly = ["/", "/start", "/pricing", "/login", "/launches", "/connect", "/oauth/callback", "/demo", "/dashboard", "/app", "/docs", "/openapi.json", "/health", "/gbp", "/gbp/privacy", "/privacy", "/terms", "/robots.txt", "/sitemap.xml", "/favicon.svg", "/api/pricing", ...BENCHMARK_PATHS];
     const postOnly = ["/api/checkout/razorpay", "/api/webhooks/razorpay", "/pubsub", "/approvals", "/connect-link", "/client-bindings", "/scoped-tokens", CRON_PATH];
     const proposalAction = path.match(/^\/proposals\/([A-Za-z0-9-]{1,64})\/(approve|reject)$/);
     const disconnectPath = path.match(/^\/clients\/([a-z0-9][a-z0-9-]{0,63})\/disconnect$/);
@@ -1475,6 +1479,7 @@ export default {
         time: new Date().toISOString() }); }
     // Canonical legal pages (exact OAuth consent-screen URLs). Legacy
     // /gbp + /gbp/privacy redirect so there is one homepage/privacy URL.
+    if (BENCHMARK_PATHS.includes(path)) return html(benchmarkHtml(path, canonicalOrigin(env, url)), { cache: true });
     if (path === "/privacy") return html(privacyHtml(canonicalOrigin(env, url)), { cache: true });
     if (path === "/terms") return html(termsHtml(canonicalOrigin(env, url)), { cache: true });
     if (path === "/gbp" || path === "/gbp/privacy")

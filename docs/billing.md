@@ -3,7 +3,7 @@
 Status: **webhook/entitlement layer implemented, gated OFF, no live keys,**
 no checkout, no provider API calls.** Code: `src/billing.mjs` +
 receivers in `src/tenant-api.mjs`; schema in
-`migrations-draft/0011_tenancy_billing.sql`. Hosted checkout is not live;
+`migrations-draft/0012_tenancy_billing.sql`. Hosted checkout is not live;
 the funnel remains landing → `/start` → WhatsApp
 ([commercial-plan.md](commercial-plan.md)).
 

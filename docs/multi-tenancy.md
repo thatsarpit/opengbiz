@@ -4,7 +4,7 @@ Status: **foundation implemented, gated OFF, not deployed.** Platform
 context: [architecture.md](architecture.md) §2–3 (identity lanes,
 isolation), §5 (rate limiting), §10 (billing entitlements). Code:
 `src/tenancy.mjs` + `src/tenant-api.mjs`; schema draft:
-`migrations-draft/0011_tenancy_billing.sql` (deliberately outside
+`migrations-draft/0012_tenancy_billing.sql` (deliberately outside
 `migrations/` so `wrangler d1 migrations apply` cannot pick it up).
 Self-host/operator mode is unchanged and remains the only live mode.
 Public signup stays gated (see Launch gates).

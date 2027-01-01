@@ -1,8 +1,11 @@
 # MCP registry submission prep
 
 Status: **prepared, not submitted.** `server.json` at the repo root is the
-draft official-registry entry. Do not publish until the blockers below
-clear.
+draft official-registry entry; `glama.json` is in place and
+`npm run validate:registry` checks both offline against registry rules +
+package version (v2.23.0). All 39 tools carry title + explicit annotations.
+Do not publish until the blockers below clear — including live version ==
+`server.json` version (repo is ahead of the deployed Worker).
 
 ## Verdict: do not publish the hosted remote yet
 

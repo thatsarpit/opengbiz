@@ -115,7 +115,7 @@ npx wrangler d1 migrations list <db> --remote
 | `0011_payments.sql` | payment entitlements + idempotent webhook events | Yes (`IF NOT EXISTS`) |
 
 Apply migrations in filename order `0001` → `0010`;
-`migrations-draft/0011_tenancy_billing.sql` is a reviewed-design draft for
+`migrations-draft/0012_tenancy_billing.sql` is a reviewed-design draft for
 commercial tenancy/billing: it is **not** applied by `migrations apply`,
 must not be run by hand, and is promoted into `migrations/` only in the
 change that enables tenancy (docs/multi-tenancy.md launch gates). `0003`, `0005`,
@@ -365,6 +365,10 @@ not a rollback step.
 `node scripts/preview.mjs && CHROME_BIN=/path/to/chrome node scripts/capture-screenshots.mjs`
 writes demo-data dashboard PNGs to `assets/` (labelled demo in the UI itself).
 Never fake a screenshot; if no browser is available, leave the PNG out.
+
+## WhatsApp approval + Better Auth (optional, gated off)
+
+Names only: `WHATSAPP_ENABLED`, `WHATSAPP_MODE`, `WHATSAPP_PROVIDER`, `WHATSAPP_DAILY_CAP_PER_APPROVER`, `WHATSAPP_ALLOWLIST_TENANTS`, `META_WA_ACCESS_TOKEN`, `META_WA_APP_SECRET`, `META_WA_VERIFY_TOKEN`, `YCLOUD_API_KEY`, `YCLOUD_WEBHOOK_SECRET` (docs/whatsapp-approval.md — decision transport only, reports never on WhatsApp), and `BETTER_AUTH_ENABLED`, `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `GOOGLE_AUTH_CLIENT_ID`, `GOOGLE_AUTH_CLIENT_SECRET` (docs/better-auth-merge.md — hosted tenant login, not merged yet; login Google client must differ from the GBP connect client). Leave all unset until their launch gates pass.
 
 ## Inbuilt AI drafts (optional, gated off)
 

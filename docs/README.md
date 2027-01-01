@@ -21,4 +21,8 @@ Start with the [README](../README.md) for the 5-minute demo. Worked examples
 - [Legal research 2027-01-02](research/2027-01-02-legal.md) — Google/FTC/DPDP/GDPR/tax/WhatsApp gates, not legal advice.
 - [Inbuilt AI drafts](ai-draft.md) — Workers AI default, BYOK/MCP, guardrails, cost/reply.
 - [Review requests](review-requests.md) — compliant review link/QR/share kit, no gating or incentives.
+- [Benchmark SEO spec](research/2027-01-02-benchmark-seo-spec.md) — reply-rate pages, honest data tiers, publish gates (pages live in code at `/benchmarks/`).
+- [Agency white-label](agency-white-label.md) — branding, client approval links, quorum (foundation gated).
+- [Better Auth merge](better-auth-merge.md) — hosted tenant login plan + gated config foundation.
+- [MCP registry](mcp-registry.md) — server.json/glama.json, validator, submission blockers.
 - [App layout + PWA](app-layout.md) — mobile-first dashboard, installable PWA, TWA/Capacitor verdict.

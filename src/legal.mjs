@@ -211,11 +211,11 @@ export function robotsTxt(origin) {
   const base = siteOrigin(origin);
   // Public marketing/legal pages are indexable; the app, API and demo-data
   // dashboard are not search content.
-  return `User-agent: *\nAllow: /$\nAllow: /privacy\nAllow: /terms\nAllow: /start\nAllow: /docs\nDisallow: /app\nDisallow: /dashboard\nDisallow: /demo\nDisallow: /mcp\nDisallow: /oauth/\nDisallow: /connect\nDisallow: /api/\nDisallow: /approvals\nDisallow: /proposals\nDisallow: /health\nDisallow: /openapi.json\nDisallow: /offline\nDisallow: /sw.js\nDisallow: /pwa.js\n\nSitemap: ${base}/sitemap.xml\n`;
+  return `User-agent: *\nAllow: /$\nAllow: /privacy\nAllow: /terms\nAllow: /start\nAllow: /docs\nAllow: /benchmarks/\nDisallow: /app\nDisallow: /dashboard\nDisallow: /demo\nDisallow: /mcp\nDisallow: /oauth/\nDisallow: /connect\nDisallow: /api/\nDisallow: /approvals\nDisallow: /proposals\nDisallow: /health\nDisallow: /openapi.json\nDisallow: /offline\nDisallow: /sw.js\nDisallow: /pwa.js\n\nSitemap: ${base}/sitemap.xml\n`;
 }
 
 export function sitemapXml(origin) {
   const base = siteOrigin(origin);
-  const urls = ["/", "/start", "/privacy", "/terms", "/docs"];
+  const urls = ["/", "/start", "/privacy", "/terms", "/docs", "/benchmarks/", "/benchmarks/google-review-reply-rate/", "/benchmarks/methodology/"];
   return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.map(p => `  <url><loc>${base}${p}</loc></url>`).join("\n")}\n</urlset>\n`;
 }

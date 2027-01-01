@@ -1,11 +1,13 @@
 # Better Auth merge prep (hosted tenant login)
 
-Status: **prep only, not merged, not deployed.** A Better Auth module was
-built and tested standalone on 2027-01-02 (586 lines, 6/6 tests on
-Miniflare D1 with the real Better Auth handler); it is not in this repo
-yet. This document is the merge plan against the current tree so the
-integration is mechanical when Arpit approves processing a fresh clone
-and adding the first runtime dependency to a zero-dependency Worker.
+Status: **foundation merged gated (v2.23.0), dependency not installed, not
+deployed.** `src/auth-config.mjs` carries the fail-closed config validation,
+role mapping and operator-bearer rejection, with tests. A Better Auth module
+was also built and tested standalone on 2027-01-02 (586 lines, 6/6 tests on
+Miniflare D1 with the real Better Auth handler); that handler + the
+`better-auth`/`drizzle-orm` dependencies are not in this repo yet — adding
+the first runtime dependency to a zero-dependency Worker is a reviewed
+change with its own deploy approval.
 
 ## Verdict recap
 
@@ -18,13 +20,13 @@ and adding the first runtime dependency to a zero-dependency Worker.
 
 ## Migration renumbering (do this first)
 
-Live migrations run through `0011_payments.sql`. The tenancy draft still
-sits at `migrations-draft/0011_tenancy_billing.sql` — that number is now
-taken. Renumber on promotion:
+Live migrations run through `0011_payments.sql`. The tenancy draft was
+renumbered to `migrations-draft/0012_tenancy_billing.sql` in v2.23.0.
+Promotion:
 
 | Draft | Promoted as | Contents |
 |---|---|---|
-| `migrations-draft/0011_tenancy_billing.sql` | `migrations/0012_tenancy_billing.sql` | orgs/users/memberships/invites, `gbp_clients.org_id` |
+| `migrations-draft/0012_tenancy_billing.sql` | `migrations/0012_tenancy_billing.sql` | orgs/users/memberships/invites, `gbp_clients.org_id` |
 | Better Auth schema (new) | `migrations/0013_better_auth.sql` | Better Auth user/session/account/organization/member/invitation tables, prefixed to coexist in shared D1 |
 
 Never edit an applied migration; tracking is by filename. Both new

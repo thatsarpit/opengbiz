@@ -6,6 +6,34 @@ semantic versioning. A code release is not a deployment: upgrading a live
 Worker additionally requires the pre-deploy gate in `DEPLOY.md` (migrations
 first, secrets as Secret bindings, distinct approval token).
 
+## [2.23.0] — 2027-01-02
+
+### Added
+- Benchmark SEO pages: `/benchmarks/` hub, flagship
+  `/benchmarks/google-review-reply-rate/` (three cited 2026 studies side by
+  side with Wilson CIs, never averaged, no guarantees), and
+  `/benchmarks/methodology/` (definitions, refused data sources, publish
+  gates). In sitemap + robots; programmatic publish gate in code
+  (`src/benchmarks.mjs`).
+- Agency white-label foundation, gated (`src/white-label.mjs`): strict
+  branding validation (https logo, hex colours, unknown keys dropped),
+  reserved tenant slugs, signed client approval links bound to
+  tenant/client/proposal/epoch/payload-hash with expiry cap, decision
+  quorum policy. Not wired into the Worker.
+- Better Auth merge foundation, gated (`src/auth-config.mjs`): fail-closed
+  config validation (secret length, https URL, half-configured Google
+  rejected, GBP client reuse rejected), role mapping that only narrows,
+  operator-bearer rejection. Dependency not installed; no auth routes yet.
+  Tenancy draft renumbered `0011` → `migrations-draft/0012_tenancy_billing.sql`
+  (0011 is live payments).
+- MCP registry prep: `glama.json`, offline validator
+  (`npm run validate:registry`) checking server.json/glama.json against
+  registry rules + package version, self-hosted listing description, and
+  `annotations.title` + explicit hints (bounded-account `openWorldHint`)
+  on all 39 tools. Submission remains gated (`docs/mcp-registry.md`).
+- Fixed deploy-readiness env coverage for the WhatsApp approval module
+  (`WHATSAPP_*`/`META_WA_*`/`YCLOUD_*` in wrangler example + DEPLOY.md).
+
 ## [2.22.0] — 2027-01-02
 
 ### Added
