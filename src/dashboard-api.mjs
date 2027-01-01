@@ -307,8 +307,9 @@ async function api(req, env, deps, url) {
 
 // --- Live app shell + login (SSR skeleton; data loads from /api/dashboard/*) -
 const SECTIONS = [["overview", "Overview"], ["reviews", "Reviews"], ["approvals", "Approvals"],
-  ["clients", "Clients"], ["report", "Weekly report"], ["onboarding", "Onboarding"],
-  ["scheduled", "Scheduled posts"], ["health", "Health"], ["audit", "Audit log"]];
+  ["clients", "Clients"], ["report", "Weekly report"], ["templates", "Templates & voice"],
+  ["onboarding", "Onboarding"], ["scheduled", "Scheduled posts"],
+  ["settings", "Settings"], ["health", "Health"], ["audit", "Audit log"]];
 const skeleton = n => `<div class="grid kpis" aria-hidden="true">${'<div class="skeleton"></div>'.repeat(n)}</div>`;
 function shell(title, main) {
   return `<!doctype html>
@@ -389,12 +390,21 @@ export function liveAppHtml() {
           <option value="stars_asc">Sort: lowest stars</option>
         </select>
         <span class="muted small" id="reviews-shown" role="status"></span></div>
+       <div class="toolbar" role="group" aria-label="Bulk actions">
+        <strong class="small">Bulk actions</strong>
+        <button type="button" class="btn btn-outline btn-sm" id="bulk-select-all">Select shown</button>
+        <button type="button" class="btn btn-outline btn-sm" id="bulk-copy">Copy selected drafts</button>
+        <button type="button" class="btn btn-outline btn-sm" id="bulk-csv">Export CSV</button>
+        <button type="button" class="btn btn-outline btn-sm" id="bulk-json">Export JSON</button>
+        <span class="muted small" id="bulk-count" role="status">0 selected · tags, assignee and notes are this browser only until tenant accounts ship</span></div>
        <div data-reviews-list aria-busy="true">${skeleton(3)}</div>`)}
     ${section("approvals", "Approval queue", "Agent proposals awaiting a human decision — approve/reject with the approval token, not from this viewer", skeleton(1))}
     ${section("clients", "Clients", "Every connected business; ratings load per client; weekly snapshots stored per report", skeleton(1))}
     ${section("report", "Weekly report", "7-day summary · copy it anywhere — delivery is up to you", skeleton(2))}
+    ${section("templates", "Templates & voice", "Custom reply templates, tone, language and auto-draft rules — drafts only, human approval still gates posting", skeleton(1))}
     ${section("onboarding", "Onboarding", "Connection checklist for the selected client", skeleton(1))}
     ${section("scheduled", "Scheduled posts", "Approved at queue time, published by cron", skeleton(1))}
+    ${section("settings", "Settings", "Theme, density, defaults, notifications and branding — saved in this browser only until tenant accounts ship", skeleton(1))}
     ${section("health", "Health", "Worker, token expiry alerts and active approvals", skeleton(2))}
     ${section("audit", "Audit log", "Recent tool activity (redacted, newest first)", skeleton(1))}
     <footer>${esc(APP_NAME)} — ${esc(APP_TAGLINE)} Every reply, post and profile edit is approved
@@ -503,7 +513,57 @@ if (loginForm) {
 
 // --- Live app ---------------------------------------------------------------
 var state = { clients: [], clientId: "", locations: [], location: null,
-  filter: "all", q: "", sort: "priority", loadedAt: 0, overview: null };
+  filter: "all", q: "", sort: "priority", loadedAt: 0, overview: null,
+  reviews: [], selected: {}, report: null };
+// --- Local customisation (this browser only until tenant accounts ship) ---
+function lsGet(key, fallback) { try { var v = localStorage.getItem(key);
+  return v ? JSON.parse(v) : fallback; } catch (e) { return fallback; } }
+function lsSet(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) {} }
+var prefs = Object.assign({ theme: "system", density: "comfortable", accent: "neutral",
+  default_filter: "all", default_sort: "priority", tone: "warm", language: "auto",
+  brand_name: "", signoff: "", notify_new_review: true, notify_low_star: true,
+  notify_weekly_report: true, notify_channel: "email" }, lsGet("opengbiz-prefs", {}));
+var reviewMeta = lsGet("opengbiz-review-meta", {});
+var customTemplates = lsGet("opengbiz-templates", []);
+var draftRules = lsGet("opengbiz-draft-rules", []);
+function savePrefs() { lsSet("opengbiz-prefs", prefs); applyPrefs(); }
+function applyPrefs() {
+  root.setAttribute("data-density", prefs.density);
+  root.setAttribute("data-accent", prefs.accent);
+  if (prefs.theme === "dark" || prefs.theme === "light") { root.setAttribute("data-theme", prefs.theme); store(prefs.theme); }
+  state.filter = prefs.default_filter; state.sort = prefs.default_sort;
+  var sortEl = document.getElementById("review-sort"); if (sortEl) sortEl.value = state.sort;
+  document.querySelectorAll("[data-filter]").forEach(function (b) {
+    b.setAttribute("aria-pressed", String(b.getAttribute("data-filter") === state.filter)); });
+  syncToggle();
+}
+function metaFor(id) { return reviewMeta[id] || { tags: [], assignee: "", note: "", status: "open" }; }
+function download(name, text, type) {
+  var blob = new Blob([text], { type: type || "text/plain" });
+  var a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+}
+function csvCell(v) { var s = String(v === null || v === undefined ? "" : v);
+  if (/^[=+\\-@\\t\\r]/.test(s)) s = "'" + s;
+  return /[",\\n\\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }
+function selectedReviews() { return state.reviews.filter(function (r) { return state.selected[r.review_id]; }); }
+function updateBulkCount() { var el = document.getElementById("bulk-count");
+  if (el) el.textContent = selectedReviews().length + " selected · tags, assignee and notes are this browser only until tenant accounts ship"; }
+function exportReviews(format) {
+  var rows = selectedReviews().length ? selectedReviews() : state.reviews;
+  if (!rows.length) { toast("No reviews loaded to export.", true); return; }
+  if (format === "csv") {
+    var head = ["review_id","reviewer","stars","created_at","replied","comment","reply","tags","assignee","status","note"];
+    var lines = [head.join(",")].concat(rows.map(function (r) { var m = metaFor(r.review_id);
+      return [r.review_id, r.reviewer, r.stars, r.created_at, r.replied ? "yes" : "no", r.comment,
+        r.reply, (m.tags || []).join(";"), m.assignee, m.status, m.note].map(csvCell).join(","); }));
+    download("opengbiz-reviews.csv", lines.join("\\r\\n") + "\\r\\n", "text/csv");
+  } else download("opengbiz-reviews.json", JSON.stringify({ exported_at: new Date().toISOString(),
+    client: state.clientId, reviews: rows.map(function (r) {
+      return Object.assign({}, r, { workflow: metaFor(r.review_id) }); }) }, null, 2), "application/json");
+  toast("Exported " + rows.length + " reviews.");
+}
 var body = function (id) { return document.querySelector('[data-body="' + id + '"]'); };
 function setBusy(id, busy) { var el = body(id); if (el) el.setAttribute("aria-busy", String(busy)); }
 function markUpdated() { state.loadedAt = Date.now();
@@ -749,7 +809,7 @@ function renderOverview(res) {
 }
 function renderReport(res) {
   var el = body("report"); clear(el); setBusy("report", false);
-  var report = res.data.report;
+  var report = res.data.report; state.report = report;
   if (!report) { el.appendChild(errorCard("Weekly report unavailable for this client.", loadClientData)); return; }
   var perf = report.performance && report.performance.metrics;
   var prev = report.performance && report.performance.previous_week;
@@ -769,7 +829,14 @@ function renderReport(res) {
   head.appendChild(t);
   var copyBtn = h("button", "btn btn-outline btn-sm", "Copy report"); copyBtn.type = "button";
   copyBtn.addEventListener("click", function () { copyText(report.text || "", copyBtn); });
-  head.appendChild(copyBtn); card.appendChild(head);
+  head.appendChild(copyBtn);
+  var dlBtn = h("button", "btn btn-outline btn-sm", "Export JSON"); dlBtn.type = "button";
+  dlBtn.addEventListener("click", function () {
+    download("opengbiz-report.json", JSON.stringify(report, null, 2), "application/json"); });
+  head.appendChild(dlBtn);
+  var printBtn = h("button", "btn btn-outline btn-sm", "Print / PDF"); printBtn.type = "button";
+  printBtn.addEventListener("click", function () { window.print(); });
+  head.appendChild(printBtn); card.appendChild(head);
   card.appendChild(h("pre", null, report.text || "")); cols.appendChild(card);
   var kw = h("div", "card"), kt = h("h3", null, "Top searches");
   kt.style.cssText = "margin-top:0;font-size:.95rem"; kw.appendChild(kt);
@@ -848,6 +915,8 @@ function renderReviews(res) {
   var list = document.querySelector("[data-reviews-list]");
   clear(list); list.setAttribute("aria-busy", "false"); setBusy("reviews", false);
   var data = res.data;
+  if (!state._appending) state.reviews = data.reviews.slice();
+  else state.reviews = state.reviews.concat(data.reviews);
   var shown = document.getElementById("reviews-shown");
   if (shown) shown.textContent = data.reviews.length + " of " + data.total_matching + " matching reviews" +
     (data.truncated ? " · scan capped" : "");
@@ -857,6 +926,10 @@ function renderReviews(res) {
   data.reviews.forEach(function (r) {
     var card = h("article", "card review"); card.style.marginBottom = "1rem";
     var head = h("div", "review-head");
+    var pick = h("input"); pick.type = "checkbox"; pick.checked = !!state.selected[r.review_id];
+    pick.setAttribute("aria-label", "Select review by " + (r.reviewer || "customer"));
+    pick.addEventListener("change", function () { state.selected[r.review_id] = pick.checked; updateBulkCount(); });
+    head.appendChild(pick);
     head.appendChild(h("span", "avatar", (r.reviewer || "?").trim().charAt(0).toUpperCase() || "?"))
       .setAttribute("aria-hidden", "true");
     head.appendChild(h("span", "who", r.reviewer || "Customer"));
@@ -886,6 +959,26 @@ function renderReviews(res) {
       if (r.draft.low_star) row.appendChild(pill("1–3★ · always human-approved", "amber"));
       draft.appendChild(row); card.appendChild(draft);
     }
+    var meta = metaFor(r.review_id);
+    var metaRow = h("div", "row");
+    (meta.tags || []).forEach(function (t) { metaRow.appendChild(pill("#" + t, "blue")); });
+    if (meta.assignee) metaRow.appendChild(pill("@" + meta.assignee, "secondary"));
+    metaRow.appendChild(pill(meta.status || "open", meta.status === "resolved" ? "green" : "outline"));
+    var editBtn = h("button", "btn btn-ghost btn-sm", "Tags / assign / note"); editBtn.type = "button";
+    editBtn.addEventListener("click", function () {
+      var tags = window.prompt("Tags (comma separated)", (meta.tags || []).join(", "));
+      if (tags === null) return;
+      var assignee = window.prompt("Assignee", meta.assignee || ""); if (assignee === null) return;
+      var note = window.prompt("Internal note (this browser only)", meta.note || ""); if (note === null) return;
+      var status = window.prompt("Status: open, in_progress, waiting_customer, resolved", meta.status || "open");
+      if (status === null) return;
+      reviewMeta[r.review_id] = { tags: tags.split(",").map(function (t) { return t.trim().toLowerCase(); }).filter(Boolean).slice(0, 8),
+        assignee: assignee.trim().slice(0, 60), note: note.trim().slice(0, 500),
+        status: ["open","in_progress","waiting_customer","resolved"].indexOf(status) > -1 ? status : "open" };
+      lsSet("opengbiz-review-meta", reviewMeta); toast("Saved in this browser."); loadReviews(0, false);
+    });
+    metaRow.appendChild(editBtn); card.appendChild(metaRow);
+    if (meta.note) card.appendChild(h("p", "muted small", "Note: " + meta.note));
     list.appendChild(card);
   });
   if (data.next_offset !== null && data.next_offset !== undefined) {
@@ -946,6 +1039,7 @@ async function loadReviews(offset, append) {
       "&filter=" + state.filter + "&sort=" + state.sort + "&offset=" + (offset || 0) + "&limit=20" +
       (state.q ? "&q=" + encodeURIComponent(state.q) : "");
     var res = await api("/api/dashboard/clients/" + encodeURIComponent(state.clientId) + "/reviews" + qs);
+    state._appending = !!append;
     if (append) { var prev = list.querySelectorAll("article").length;
       var moreBtn = list.querySelector("button.btn:not(.btn-sm)");
       if (moreBtn) moreBtn.remove();
@@ -1036,6 +1130,85 @@ async function selectClient(id, focusHeading) {
       function () { selectClient(id, false); }));
   }
 }
+
+function field(labelText, control) { var wrap = h("label", "field");
+  wrap.appendChild(h("span", "small", labelText)); wrap.appendChild(control); return wrap; }
+function selectOf(options, value) { var sel = h("select", "input");
+  options.forEach(function (o) { sel.appendChild(new Option(o[1], o[0])); }); sel.value = value; return sel; }
+function renderSettings() {
+  var el = body("settings"); if (!el) return; clear(el); setBusy("settings", false);
+  var card = h("div", "card");
+  card.appendChild(h("p", "muted small", "Saved in this browser only (local-only) until tenant accounts ship. Reports go by email, dashboard or MCP — never WhatsApp."));
+  var grid = h("div", "grid kpis");
+  var theme = selectOf([["system","Theme: system"],["light","Theme: light"],["dark","Theme: dark"]], prefs.theme);
+  var density = selectOf([["comfortable","Density: comfortable"],["compact","Density: compact"]], prefs.density);
+  var accent = selectOf([["neutral","Accent: neutral"],["blue","Accent: blue"],["green","Accent: green"],["amber","Accent: amber"]], prefs.accent);
+  var filter = selectOf([["all","Default filter: all"],["unreplied","Default filter: unreplied"],["low","Default filter: low-star"],["replied","Default filter: replied"]], prefs.default_filter);
+  var sort = selectOf([["priority","Default sort: priority"],["newest","Default sort: newest"],["oldest","Default sort: oldest"],["stars_desc","Default sort: highest"],["stars_asc","Default sort: lowest"]], prefs.default_sort);
+  var channel = selectOf([["email","Alerts: email"],["dashboard","Alerts: dashboard only"]], prefs.notify_channel);
+  [["Theme", theme], ["Density", density], ["Accent / branding", accent],
+   ["Reviews default filter", filter], ["Reviews default sort", sort], ["Notification channel", channel]]
+   .forEach(function (pair) { grid.appendChild(field(pair[0], pair[1])); });
+  card.appendChild(grid);
+  var brand = h("input", "input"); brand.value = prefs.brand_name; brand.placeholder = "Brand / business name for templates";
+  var signoff = h("input", "input"); signoff.value = prefs.signoff; signoff.placeholder = "Sign-off, e.g. Team KONA";
+  card.appendChild(field("Brand name (white-label preview)", brand));
+  card.appendChild(field("Reply sign-off", signoff));
+  [["notify_new_review", "Alert on new reviews"], ["notify_low_star", "Alert instantly on 1-3 star reviews"],
+   ["notify_weekly_report", "Weekly report email"]].forEach(function (pair) {
+    var row = h("label", "row"); var box = h("input"); box.type = "checkbox"; box.checked = !!prefs[pair[0]];
+    box.addEventListener("change", function () { prefs[pair[0]] = box.checked; savePrefs(); });
+    row.appendChild(box); row.appendChild(h("span", null, pair[1])); card.appendChild(row); });
+  var row = h("div", "row"); row.style.marginTop = "1rem";
+  var save = h("button", "btn", "Save settings"); save.type = "button";
+  save.addEventListener("click", function () {
+    prefs.theme = theme.value; prefs.density = density.value; prefs.accent = accent.value;
+    prefs.default_filter = filter.value; prefs.default_sort = sort.value;
+    prefs.notify_channel = channel.value; prefs.brand_name = brand.value.trim().slice(0, 80);
+    prefs.signoff = signoff.value.trim().slice(0, 80); savePrefs(); toast("Settings saved in this browser.");
+    loadReviews(0, false); });
+  row.appendChild(save);
+  var exp = h("button", "btn btn-outline", "Export preferences"); exp.type = "button";
+  exp.addEventListener("click", function () { download("opengbiz-preferences.json",
+    JSON.stringify({ prefs: prefs, templates: customTemplates, rules: draftRules }, null, 2), "application/json"); });
+  row.appendChild(exp); card.appendChild(row); el.appendChild(card);
+}
+function renderTemplates() {
+  var el = body("templates"); if (!el) return; clear(el); setBusy("templates", false);
+  var card = h("div", "card");
+  card.appendChild(h("p", "muted small", "Custom templates and auto-draft rules are this browser only. Variables: {name} {business} {stars}. Rules choose a draft only — nothing auto-posts, 1-3 star always human-approved."));
+  var grid = h("div", "grid kpis");
+  var tone = selectOf([["warm","Tone: warm"],["professional","Tone: professional"],["playful","Tone: playful"]], prefs.tone);
+  var lang = selectOf([["auto","Language: match review"],["en","Language: English"],["hinglish","Language: Hinglish"],["hi","Language: Hindi"]], prefs.language);
+  grid.appendChild(field("Brand voice tone", tone)); grid.appendChild(field("Reply language", lang));
+  card.appendChild(grid);
+  var saveVoice = h("button", "btn btn-outline btn-sm", "Save voice"); saveVoice.type = "button";
+  saveVoice.addEventListener("click", function () { prefs.tone = tone.value; prefs.language = lang.value;
+    savePrefs(); toast("Voice saved."); });
+  card.appendChild(saveVoice);
+  if (!customTemplates.length) card.appendChild(h("p", "muted small", "No custom templates yet. Add one below; built-in en/Hinglish/Hindi templates still draft replies."));
+  customTemplates.forEach(function (t, i) {
+    var item = h("div", "queue-item");
+    item.appendChild(h("strong", null, t.name));
+    item.appendChild(h("p", "comment", t.body));
+    var del = h("button", "btn btn-ghost btn-sm", "Delete template"); del.type = "button";
+    del.addEventListener("click", function () { customTemplates.splice(i, 1);
+      lsSet("opengbiz-templates", customTemplates); renderTemplates(); });
+    item.appendChild(del); card.appendChild(item); });
+  var name = h("input", "input"); name.placeholder = "Template name, e.g. Thank you";
+  var bodyInput = h("textarea"); bodyInput.placeholder = "Thank you {name}! Hope to see you again at {business}.";
+  card.appendChild(field("New template name", name)); card.appendChild(field("Template text", bodyInput));
+  var add = h("button", "btn", "Add template"); add.type = "button";
+  add.addEventListener("click", function () {
+    if (!name.value.trim() || !bodyInput.value.trim()) { toast("Name and text required.", true); return; }
+    customTemplates.push({ id: name.value.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-"),
+      name: name.value.trim().slice(0, 60), body: bodyInput.value.trim().slice(0, 1000) });
+    lsSet("opengbiz-templates", customTemplates); renderTemplates(); toast("Template saved in this browser."); });
+  card.appendChild(add);
+  var ruleNote = h("p", "muted small", draftRules.length + " auto-draft rule(s) saved. Example rule JSON is documented in docs/dashboard-features.md; rules never auto-post.");
+  card.appendChild(ruleNote); el.appendChild(card);
+}
+
 async function loadGlobal() {
   var jobs = [
     api("/api/dashboard/bootstrap").then(async function (res) {
@@ -1109,6 +1282,10 @@ function paletteSources() {
   });
   items.push({ label: "Refresh live data", hint: "Action",
     run: function () { loadGlobal(); toast("Refreshing live data…"); } });
+  items.push({ label: "Export reviews CSV", hint: "Action",
+    run: function () { exportReviews("csv"); } });
+  items.push({ label: "Export reviews JSON", hint: "Action",
+    run: function () { exportReviews("json"); } });
   items.push({ label: "Toggle dark mode", hint: "Action",
     run: function () { if (toggle) toggle.click(); } });
   return items;
@@ -1173,6 +1350,22 @@ document.addEventListener("keydown", function (ev) {
     if (paletteEl && paletteEl.hidden) openPalette(); else closePalette();
   } else if (ev.key === "Escape") closePalette();
 });
+var bulkAll = document.getElementById("bulk-select-all");
+if (bulkAll) bulkAll.addEventListener("click", function () {
+  state.reviews.forEach(function (r) { state.selected[r.review_id] = true; });
+  document.querySelectorAll("[data-reviews-list] input[type=checkbox]").forEach(function (c) { c.checked = true; });
+  updateBulkCount(); });
+var bulkCopy = document.getElementById("bulk-copy");
+if (bulkCopy) bulkCopy.addEventListener("click", function () {
+  var drafts = selectedReviews().filter(function (r) { return r.draft && !r.replied; })
+    .map(function (r) { return (r.reviewer || "Customer") + " (" + r.stars + " stars): " + r.draft.draft; });
+  if (!drafts.length) { toast("Select unreplied reviews with drafts first.", true); return; }
+  copyText(drafts.join("\\n\\n"), bulkCopy); });
+var bulkCsv = document.getElementById("bulk-csv");
+if (bulkCsv) bulkCsv.addEventListener("click", function () { exportReviews("csv"); });
+var bulkJson = document.getElementById("bulk-json");
+if (bulkJson) bulkJson.addEventListener("click", function () { exportReviews("json"); });
+applyPrefs(); renderSettings(); renderTemplates(); updateBulkCount();
 loadGlobal();
 })();
 `;

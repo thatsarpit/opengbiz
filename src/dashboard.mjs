@@ -177,6 +177,11 @@ background:var(--surface);color:var(--text)}
 .toast{background:var(--primary);color:var(--on-primary);border-radius:.625rem;padding:.65rem .9rem;
 font-size:.88rem;box-shadow:0 8px 24px rgb(0 0 0/.22);display:flex;gap:.5rem;align-items:center}
 .toast-error{background:#b91c1c;color:#fff}
+:root[data-density="compact"] .card{padding:.75rem}:root[data-density="compact"] section{margin-bottom:1.25rem}
+:root[data-accent="blue"]{--primary:#1d4ed8;--on-primary:#fff}:root[data-accent="green"]{--primary:#15803d;--on-primary:#fff}
+:root[data-accent="amber"]{--primary:#b45309;--on-primary:#fff}
+.field{display:grid;gap:.35rem;margin:.5rem 0}.field>span{font-weight:600;color:var(--muted)}
+@media print{.sidebar,.topbar .btn,.toolbar,.palette-backdrop,.toasts{display:none!important}main{max-width:none}}
 th button.sort{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0;
 text-transform:inherit;letter-spacing:inherit;font-weight:inherit;display:inline-flex;gap:.25rem;align-items:center}
 th button.sort:hover{color:var(--text)}

@@ -6,6 +6,23 @@ semantic versioning. A code release is not a deployment: upgrading a live
 Worker additionally requires the pre-deploy gate in `DEPLOY.md` (migrations
 first, secrets as Secret bindings, distinct approval token).
 
+## [2.17.0] — 2027-01-02
+
+### Added
+- Dashboard product wave: Settings section (theme/density/accent branding,
+  default filter/sort, notification preferences, brand name/sign-off,
+  preferences export) and Templates & voice section (tone/language, custom
+  templates with `{name} {business} {stars}` variables).
+- Reviews inbox bulk actions: select shown, bulk copy drafts, CSV/JSON
+  export (formula-injection defended); per-review tags, assignee, internal
+  notes and workflow status. Local-only in the operator's browser until
+  tenant accounts ship — labelled in the UI.
+- Auto-draft rules logic (`src/dashboard-prefs.mjs`): stars + keyword picks
+  a template draft; never auto-posts, 1–3 star always human-approved.
+- Report JSON export + print/PDF; command-palette export actions.
+- `docs/dashboard-features.md`: full feature matrix vs competitors,
+  honest shipped/local/planned/blocked status and priority roadmap.
+
 ## [2.16.0] — 2027-01-02
 
 ### Added
