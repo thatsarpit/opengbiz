@@ -6,6 +6,30 @@ semantic versioning. A code release is not a deployment: upgrading a live
 Worker additionally requires the pre-deploy gate in `DEPLOY.md` (migrations
 first, secrets as Secret bindings, distinct approval token).
 
+## [2.30.0] — 2027-01-02
+
+### Added
+- Per-link revocation + access audit for client report links
+  (`src/client-report-links.mjs`, draft schema
+  `migrations-draft/0013_client_report_links.sql` — deliberately outside
+  `migrations/`, not applied, no route wired): registry keyed by an
+  opaque linkId inside the signed token, SHA-256 token hash at rest
+  (token shown once, never stored/listed/logged), uniform-deny access
+  check that re-checks revocation/expiry/binding against durable state
+  on every call and denies the view if the audit write fails,
+  scope-checked idempotent revoke (tombstone, allowlisted reason codes,
+  no free text) plus revoke-all for offboarding/leaks, agency inventory
+  and per-link access summary with no usable secrets in the output, and
+  180-day retention pruning that never touches active links. The audit
+  log stores event/reason/timestamp only — no IP, user-agent, referrer
+  or token — and unknown-token probes write no rows. Real per-client
+  links remain gated on hosted tenancy + serving-route launch gates;
+  the public `/client-report/` sample now says so accurately. Research:
+  `docs/research/2027-01-02-client-report-revoke-audit.md` — a share
+  link is a bearer capability, the recurring failure is invisibility,
+  and tombstone-plus-hash reconciles audit evidence with destroying
+  the credential.
+
 ## [2.29.0] — 2027-01-02
 
 ### Added

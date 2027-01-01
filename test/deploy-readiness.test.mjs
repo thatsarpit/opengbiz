@@ -103,7 +103,8 @@ test("migrations: contiguous, ordered, idempotent except 0003/0005/0007/0010 ALT
   // Every gbp_ table the code queries is created by a migration — or by
   // the gated tenancy/billing DRAFT, which must stay out of migrations/
   // (asserted by the exact file list above) until its launch gates pass.
-  const draft = read("migrations-draft/0012_tenancy_billing.sql");
+  const draft = read("migrations-draft/0012_tenancy_billing.sql") + "\n" +
+    read("migrations-draft/0013_client_report_links.sql");
   assert.match(draft, /DRAFT — DO NOT APPLY/);
   const allSql = files.map(f => read(`migrations/${f}`)).join("\n") + "\n" + draft;
   const src = readdirSync(new URL("../src", import.meta.url))

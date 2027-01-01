@@ -8,12 +8,21 @@ approval + custom domain are the paid layer. Custom domains remain build.
 Client report links (v2.29.0, `src/client-report.mjs`): aggregate-only
 allowlist sanitiser, signed expiring token bound to scope/client/epoch/
 report hash, branded noindex renderer, fictional public sample at
-`/client-report/`. Real per-client links additionally gate on per-link
-revocation + access audit, `Cache-Control: no-store` on the report route
-(never the public cache the fictional sample uses), opaque scope/client
-IDs (the signed payload is readable by the link holder), and branding
-loaded by scope matching the link's branding hash — see
-`docs/research/2027-01-02-client-report-link.md`.
+`/client-report/`. Per-link revocation + access audit landed in v2.30.0
+as a gated registry foundation (`src/client-report-links.mjs`, draft
+schema `migrations-draft/0013_client_report_links.sql`, not applied, no
+route wired): hash-only token storage, uniform-deny access check with
+revoke/expiry re-checked per request, scope-checked idempotent revoke,
+agency inventory/access summary, 180-day retention pruning, and an audit
+log with no visitor identifiers (no IP/user-agent/referrer/token).
+Real per-client links still gate on hosted tenancy, the serving route
+with `Cache-Control: no-store` (never the public cache the fictional
+sample uses) + rate limiting + uniform 404, opaque scope/client IDs
+(the signed payload is readable by the link holder), branding loaded by
+scope matching the link's branding hash, and an "anyone with this link
+can view" warning at issue — see
+`docs/research/2027-01-02-client-report-link.md` and
+`docs/research/2027-01-02-client-report-revoke-audit.md`.
 
 ## Branding
 

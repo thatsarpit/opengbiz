@@ -59,7 +59,7 @@ it on first use. Then open:
 
 | URL | What you get |
 |---|---|
-| `http://localhost:8787/health` | `{"ok":true,"service":"gbp-api","app":"OpenGBiz","version":"2.29.0",...}` |
+| `http://localhost:8787/health` | `{"ok":true,"service":"gbp-api","app":"OpenGBiz","version":"2.30.0",...}` |
 | `http://localhost:8787/demo` | Sample weekly report JSON (fictional café) |
 | `http://localhost:8787/dashboard` | Dashboard UI on sample data |
 | `http://localhost:8787/docs` | Built-in tool/endpoint docs page |
@@ -176,8 +176,9 @@ get three guardrail-checked reply drafts (English/Hinglish/Hindi) — the
 preview is deterministic, stores nothing, and no AI provider sees the text.
 Agencies get a white-label client report design at `/client-report/`:
 one expiring, no-login, aggregate-only link per client under the agency
-brand (fictional sample live; real per-client links ship with hosted
-tenancy once per-link revocation and access audit land).
+brand (fictional sample live; per-link revocation and access audit are
+built and tested in the repo, real per-client links ship with hosted
+tenancy once its launch gates pass).
 
 Tool-schema note: several args are marked optional in the schema but required
 in practice for real (non-demo) clients — `account_location`
@@ -342,7 +343,7 @@ set your secrets. The manual path below is short and is the tested shape.
 4. **Deploy and verify.**
    ```sh
    npx wrangler deploy
-   curl -s https://<your-worker>/health   # expect {"ok":true,...,"version":"2.29.0"}
+   curl -s https://<your-worker>/health   # expect {"ok":true,...,"version":"2.30.0"}
    ```
    Then open `/demo` and `/dashboard` on your Worker URL, and register
    `https://<your-worker>/mcp` with the bearer header in your MCP client.
@@ -418,7 +419,7 @@ than trusting a table here.
 
 ## Known limits
 
-Current as of v2.29.0 (2027-01-02). Verified locally with the test suite and
+Current as of v2.30.0 (2027-01-02). Verified locally with the test suite and
 direct demo endpoint/tool exercise; not yet verified against a live public
 deployment.
 

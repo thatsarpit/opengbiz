@@ -19,10 +19,12 @@
 //   connection epoch + the exact report hash, expiring (max 30 days).
 //   Anyone holding it can view that one report, so the page is noindex,
 //   sends no-referrer, loads no scripts and no external assets.
-// - GATED: real client links are not served yet. Issuing them needs the
-//   hosted tenancy gates plus revocation + access audit (a leaked link
-//   must be killable and visible). Until then only the fictional demo at
-//   /client-report/ is public, and it says so.
+// - GATED: real client links are not served yet. Per-link revocation +
+//   access audit now exist as a registry foundation
+//   (src/client-report-links.mjs, draft schema 0013, not applied), but
+//   issuing still needs the hosted tenancy gates and a wired route.
+//   Until then only the fictional demo at /client-report/ is public,
+//   and it says so.
 import { canonicalStringify, signState, verifyState } from "./security.mjs";
 import { escapeHtml, validateBranding, brandCssVars } from "./white-label.mjs";
 import { APP_NAME, waLink } from "./config.mjs";
@@ -179,22 +181,25 @@ export async function clientBrandingHash(branding) {
  * client, connection epoch, exact report hash and branding hash; expiry
  * capped at 30 days. The payload is readable by the link holder, so
  * scope/client IDs must be opaque slugs, never internal identifiers.
- * Revocation = epoch bump today; per-link revoke + access audit are
- * launch gates before this is served (docs/agency-white-label.md).
+ * `linkId` (registry-issued links only) is the per-link revocation /
+ * audit handle; a token without one is unregistered and the registry
+ * access check rejects it. Epoch bump remains the blunt kill switch.
  */
+export const CLIENT_REPORT_LINK_ID = /^[A-Za-z0-9_-]{16,64}$/;
 export async function issueClientReportLink(rawKey, {
-  scopeId, clientId, epoch, reportHash, brandingHash, now = Date.now(),
-  ttlMs = CLIENT_REPORT_MAX_TTL_MS,
+  scopeId, clientId, epoch, reportHash, brandingHash, linkId = null,
+  now = Date.now(), ttlMs = CLIENT_REPORT_MAX_TTL_MS,
 } = {}) {
   if (!SLUG_ID.test(String(scopeId || "")) || !SLUG_ID.test(String(clientId || "")) ||
       !HASH.test(String(reportHash || "")) || !HASH.test(String(brandingHash || "")) ||
+      (linkId !== null && !CLIENT_REPORT_LINK_ID.test(String(linkId))) ||
       !Number.isFinite(epoch) || !Number.isFinite(now) ||
       !Number.isFinite(ttlMs) || ttlMs <= 0)
     throw Object.assign(new Error("client report link binding incomplete"),
       { code: "invalid_argument" });
   const exp = now + Math.min(Math.max(ttlMs, 60_000), CLIENT_REPORT_MAX_TTL_MS);
   return signState(rawKey, { v: 1, kind: "client_report", scopeId, clientId,
-    epoch, reportHash, brandingHash, exp });
+    epoch, reportHash, brandingHash, ...(linkId ? { linkId } : {}), exp });
 }
 
 /** Verify against the CURRENT binding; any mismatch returns null so the
@@ -210,6 +215,7 @@ export async function verifyClientReportLink(rawKey, token, expected = {},
   if (obj.exp > now + CLIENT_REPORT_MAX_TTL_MS + 60_000) return null;
   for (const k of ["scopeId", "clientId", "epoch", "reportHash", "brandingHash"])
     if (obj[k] !== expected[k]) return null;
+  if (expected.linkId !== undefined && obj.linkId !== expected.linkId) return null;
   return obj;
 }
 
@@ -379,7 +385,7 @@ ${sampleStyle}
 </div>
 <p><a class="cta" href="${wa}">Talk Agency on WhatsApp</a><a class="cta ghost" href="/try/">Try the free reply demo</a></p>
 <div class="frame" role="region" aria-label="Sample client report preview">${sampleBody}</div>
-<p class="honest"><strong>Honest status:</strong> the sample above is fictional and live today. Real per-client report links ship with hosted agency tenancy, once per-link revocation and access audit are in place — a leaked link must be killable and visible before we issue one. Until then, weekly reports are available in the dashboard and via MCP. Nothing in a report posts anything: every reply still needs a person to approve the exact text.</p>
+<p class="honest"><strong>Honest status:</strong> the sample above is fictional and live today. Real per-client report links ship with hosted agency tenancy: per-link revocation and access audit are built and tested in the repo (a leaked link must be killable and visible), but no real link is issued until tenancy and the serving route pass their launch gates. Until then, weekly reports are available in the dashboard and via MCP. Nothing in a report posts anything: every reply still needs a person to approve the exact text.</p>
 <p class="honest"><a href="/">Back to ${APP_NAME}</a> · <a href="/switch/">Switching from another tool</a> · <a href="/benchmarks/">Benchmarks</a></p>
 </main></body></html>`;
 }

@@ -126,3 +126,7 @@ revoking that client's pending proposals/approvals and scoped tokens
    a closed allowlisted pilot may run on manual entitlement instead.
 7. WAF rate-limit rules; alerting on `quarantined` billing events and
    tenant auth-failure spikes.
+8. Client report links, if issued: draft 0013 promoted/applied with the
+   tenancy schema, serving route behind `checkClientReportAccess()`
+   (uniform 404, `Cache-Control: no-store`, rate-limited), revoke +
+   access-audit surfaced in the tenant UI before the first real link.
