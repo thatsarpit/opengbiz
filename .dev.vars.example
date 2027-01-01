@@ -17,4 +17,10 @@ TOKEN_ENCRYPTION_KEY=
 # ONLY in the x-pubsub-secret header — a ?token= query value is rejected.
 # Direct Google Pub/Sub push cannot set custom headers; see DEPLOY.md.
 PUBSUB_SECRET=
+# Optional OIDC alternative for /pubsub: set BOTH names below (audience +
+# push service-account email) to require Google-signed OIDC push tokens.
+# If either is set, OIDC is required and PUBSUB_SECRET is never accepted;
+# setting only one fails closed (503). Leave both empty for secret mode.
+PUBSUB_OIDC_AUDIENCE=
+PUBSUB_OIDC_SERVICE_ACCOUNT=
 GOOGLE_APP_STATUS=testing

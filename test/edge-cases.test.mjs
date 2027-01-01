@@ -18,6 +18,9 @@ function fakeDb() {
   const tables = { clients: [], approvals: [], audit: [], scheduled: [], voice: [], events: [], nonces: [] };
   const stmt = (sql) => ({ args: [], bind(...a) { this.args = a; return this; },
     async first() {
+      if (/SELECT connection_epoch, revoked FROM gbp_clients/.test(sql)) {
+        const c = tables.clients.find(x => x.id === this.args[0]);
+        return c ? { connection_epoch: c.connection_epoch ?? 1, revoked: c.revoked } : null; }
       if (/FROM gbp_clients WHERE id=\? AND revoked=0/.test(sql)) return tables.clients.find(c => c.id === this.args[0] && !c.revoked) || null;
       if (/FROM gbp_clients WHERE id=\?/.test(sql)) return tables.clients.find(c => c.id === this.args[0]) || null;
       if (/FROM gbp_approvals/.test(sql)) return tables.approvals.find(x => x.id === this.args[0]) || null;
@@ -40,7 +43,7 @@ function fakeDb() {
       return { results: [] }; },
     async run() {
       if (/INSERT INTO gbp_audit_log/.test(sql)) tables.audit.push(this.args);
-      else if (/INSERT INTO gbp_approvals/.test(sql)) tables.approvals.push({ id: this.args[0], payload_hash: this.args[1], expires_at: this.args[2], used: 0 });
+      else if (/INSERT INTO gbp_approvals/.test(sql)) tables.approvals.push({ id: this.args[0], payload_hash: this.args[1], expires_at: this.args[2], client_id: this.args[3] ?? null, connection_epoch: this.args[4] ?? null, used: 0 });
       else if (/UPDATE gbp_approvals SET used=1/.test(sql)) {
         const r = tables.approvals.find(x => x.id === this.args[0] && !x.used &&
           x.payload_hash === this.args[1] && x.expires_at > this.args[2]);

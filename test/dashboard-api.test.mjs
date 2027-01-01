@@ -18,6 +18,9 @@ function fakeDb() {
     async first() {
       if (/COUNT\(\*\).*gbp_approvals/.test(sql))
         return { n: tables.approvals.filter(a => !a.used && a.expires_at > this.args[0]).length };
+      if (/SELECT connection_epoch, revoked FROM gbp_clients/.test(sql)) {
+        const c = tables.clients.find(x => x.id === this.args[0]);
+        return c ? { connection_epoch: c.connection_epoch ?? 1, revoked: c.revoked } : null; }
       if (/FROM gbp_clients WHERE id=\?/.test(sql))
         return tables.clients.find(c => c.id === this.args[0] &&
           (!/revoked=0/.test(sql) || !c.revoked)) || null;

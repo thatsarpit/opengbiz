@@ -59,7 +59,7 @@ it on first use. Then open:
 
 | URL | What you get |
 |---|---|
-| `http://localhost:8787/health` | `{"ok":true,"service":"gbp-api","app":"OpenGBiz","version":"2.9.0",...}` |
+| `http://localhost:8787/health` | `{"ok":true,"service":"gbp-api","app":"OpenGBiz","version":"2.10.0",...}` |
 | `http://localhost:8787/demo` | Sample weekly report JSON (fictional café) |
 | `http://localhost:8787/dashboard` | Dashboard UI on sample data |
 | `http://localhost:8787/docs` | Built-in tool/endpoint docs page |
@@ -143,16 +143,16 @@ they pass. See [docs/mcp-setup.md](docs/mcp-setup.md) and
 
 ## Features
 
-35 MCP tools, grouped by what they do. Writes are approval-gated; reads are not.
+36 MCP tools, grouped by what they do. Writes are approval-gated; reads are not.
 
 | Area | Tools | Notes |
 |---|---|---|
-| Clients & health (read) | `gbp_list_clients`, `gbp_client_status`, `gbp_health`, `gbp_token_alerts`, `gbp_onboarding_status` | Token status, expiry warnings, onboarding checklist + next step |
+| Clients & health (read) | `gbp_list_clients`, `gbp_client_status`, `gbp_health`, `gbp_token_alerts`, `gbp_onboarding_status` | Token status, expiry warnings, onboarding + binding checklist (connected/bound/verified/completeness/first sync/approval token; unknown ≠ fail) + next step |
 | Discovery (read) | `gbp_list_accounts`, `gbp_list_locations` | Accounts and locations per connected client |
 | Reviews (read/draft) | `gbp_list_reviews`, `gbp_draft_replies`, `gbp_reply_templates` | Summary + pagination/filter/search/sort, unreplied count, rating trend over fetched reviews (labelled sample-capped); bulk drafts, low-star first, per-client voice/language (en/Hinglish/Hindi) |
-| Insight (read) | `gbp_profile_audit` (incl. completeness score with honest unknown fields), `gbp_competitor_snapshot`, `gbp_performance`, `gbp_search_keywords`, `gbp_weekly_report` | Audit score 0–100 + fixes; competitor data is public caller-supplied only, labelled — no scraping |
-| Posts & media (read) | `gbp_list_posts`, `gbp_list_media`, `gbp_list_scheduled_posts` | Includes the scheduled-post queue |
-| Writes (approval-gated) | `gbp_reply_review`, `gbp_delete_reply`, `gbp_create_post`, `gbp_update_post`, `gbp_delete_post`, `gbp_schedule_post`, `gbp_upload_media`, `gbp_create_media`, `gbp_delete_media`, `gbp_update_location`, `gbp_update_attributes`, `gbp_set_notifications`, `gbp_disconnect_client` | Exact-payload approval, single-use, 15-minute expiry; disconnect revokes the grant, deletes the stored token, cancels queued posts/proposals |
+| Insight (read) | `gbp_profile_audit` (incl. completeness score with honest unknown fields), `gbp_competitor_snapshot`, `gbp_performance`, `gbp_search_keywords`, `gbp_weekly_report` | Audit score 0–100 + fixes; weekly report v2 (rating delta, unreplied aging, post cadence, completeness baseline, next actions; unfetched sections report unknown); competitor data is public caller-supplied only, labelled — no scraping |
+| Posts & media (read) | `gbp_list_posts`, `gbp_posts_operator`, `gbp_list_media`, `gbp_list_scheduled_posts` | Operator view merges scheduled queue + published posts per location (filter/sort/search; unknown state never shown as live) |
+| Writes (approval-gated) | `gbp_reply_review`, `gbp_delete_reply`, `gbp_create_post`, `gbp_update_post`, `gbp_delete_post`, `gbp_schedule_post`, `gbp_upload_media`, `gbp_create_media`, `gbp_delete_media`, `gbp_update_location`, `gbp_update_attributes`, `gbp_set_notifications`, `gbp_disconnect_client` | Exact-payload approval, single-use, 15-minute expiry, stamped with the client's connection epoch (migration `0007`): disconnect/reconnect invalidates every prior approval/proposal atomically; disconnect revokes the grant, deletes the stored token, cancels queued posts/proposals |
 | Internal config (bearer + audit) | `gbp_set_client_voice`, `gbp_cancel_scheduled_post`, `gbp_propose_write`, `gbp_list_proposals` | No Google write; still authenticated and audited. Proposals are pending drafts for human decision — never approvals |
 
 Plus, outside MCP: signed single-use OAuth connect links per client, a public
@@ -206,7 +206,7 @@ flowchart LR
   Client[Client business] -->|signed OAuth connect link| Worker
   Worker --> D1[(D1: encrypted tokens, approvals,<br/>audit, scheduled posts, events)]
   Worker --> Google[Google Business Profile APIs]
-  PubSub[Google Pub/Sub push] -->|x-pubsub-secret header| Worker
+  PubSub[Google Pub/Sub push] -->|OIDC token or x-pubsub-secret header| Worker
   Cron[Cron every 15 min] -->|publish due approved posts| Worker
 ```
 
@@ -239,8 +239,11 @@ and execute *approved* writes; the human-held `APPROVAL_BEARER_TOKEN` mints
 approvals and client connect links. They must differ (16+ chars each) or
 approvals fail closed with 503. Refresh tokens are stored AES-256-GCM
 encrypted, bound to the client id. Connect links are signed, expiring and
-single-use. `/pubsub` accepts its secret only in the `x-pubsub-secret` header
-(a `?token=` in the URL is rejected outright — secrets in URLs leak into logs).
+single-use. `/pubsub` auth is one explicit mode, never either/or: set both
+`PUBSUB_OIDC_AUDIENCE` + `PUBSUB_OIDC_SERVICE_ACCOUNT` to require a
+Google-signed OIDC push token (shared secret then never accepted), or leave
+both unset for the `x-pubsub-secret` header via your own relay. A secret in
+the URL is rejected outright — secrets in URLs leak into logs.
 Details and operator rules: [SECURITY.md](SECURITY.md).
 
 ### HTTP endpoints (not MCP tools)
@@ -253,7 +256,7 @@ Details and operator rules: [SECURITY.md](SECURITY.md).
 | `POST /mcp` | MCP bearer | JSON-RPC MCP (`initialize`, `tools/list`, `tools/call`) |
 | `POST /proposals` | MCP bearer | Agent files a pending proposal (exact payload, validated) — NOT an approval; approval bearer rejected here |
 | `POST /approvals`, `GET /proposals`, `POST /proposals/{id}/approve\|reject`, `POST /clients/{id}/disconnect`, `POST /connect-link`, `POST /client-bindings` | approval bearer | Mint approvals; decide proposals (approve mints the hash-bound single-use 15-min approval); disconnect clients; mint signed connect links; set location allowlists |
-| `POST /pubsub` | `x-pubsub-secret` header | Stores pushed events in D1; sends no alert yet; disabled (503) until `PUBSUB_SECRET` is set |
+| `POST /pubsub` | OIDC bearer (both `PUBSUB_OIDC_*` set) **or** `x-pubsub-secret` header (neither set) | Stores pushed events in D1, deduped on messageId; sends no alert yet; disabled (503) until configured; partial OIDC config fails closed |
 
 Any other path returns 401 without the MCP bearer, or an endpoint list with it.
 
@@ -280,9 +283,12 @@ set your secrets. The manual path below is short and is the tested shape.
    ```sh
    npx wrangler d1 create opengbiz
    ```
-   Then apply migrations **in order**. Fresh database: all six. Upgrading:
-   only the new ones — `0003_security.sql` and `0005_client_bindings.sql`
-   contain `ALTER TABLE` and must run exactly once; re-running them errors.
+   Then apply migrations **in order** (`0001` → `0007`, before deploying
+   code that needs them). Fresh database: all seven. Upgrading: only the
+   new ones — `0003_security.sql`, `0005_client_bindings.sql` and
+   `0007_connection_epoch.sql` contain `ALTER TABLE` and must run exactly
+   once; re-running them errors. Prefer tracked
+   `npx wrangler d1 migrations apply opengbiz --remote` (see DEPLOY.md §3).
    ```sh
    npx wrangler d1 execute opengbiz --remote --file=migrations/0001_init.sql
    npx wrangler d1 execute opengbiz --remote --file=migrations/0002_features.sql
@@ -290,6 +296,7 @@ set your secrets. The manual path below is short and is the tested shape.
    npx wrangler d1 execute opengbiz --remote --file=migrations/0004_indexes.sql
    npx wrangler d1 execute opengbiz --remote --file=migrations/0005_client_bindings.sql
    npx wrangler d1 execute opengbiz --remote --file=migrations/0006_proposals.sql
+   npx wrangler d1 execute opengbiz --remote --file=migrations/0007_connection_epoch.sql
    ```
 3. **Secrets** (Secret bindings, never plain variables, never committed):
    ```sh
@@ -299,12 +306,14 @@ set your secrets. The manual path below is short and is the tested shape.
    npx wrangler secret put APPROVAL_BEARER_TOKEN   # DIFFERENT, human-held
    npx wrangler secret put DASHBOARD_BEARER_TOKEN  # DIFFERENT again; enables /app
    npx wrangler secret put TOKEN_ENCRYPTION_KEY    # openssl rand -base64 32
-   npx wrangler secret put PUBSUB_SECRET           # optional; enables /pubsub
+   npx wrangler secret put PUBSUB_SECRET           # optional; /pubsub secret mode
+   # …or OIDC mode instead: PUBSUB_OIDC_AUDIENCE + PUBSUB_OIDC_SERVICE_ACCOUNT
+   # (both or neither; see DEPLOY.md §6 — never either/or)
    ```
 4. **Deploy and verify.**
    ```sh
    npx wrangler deploy
-   curl -s https://<your-worker>/health   # expect {"ok":true,...,"version":"2.9.0"}
+   curl -s https://<your-worker>/health   # expect {"ok":true,...,"version":"2.10.0"}
    ```
    Then open `/demo` and `/dashboard` on your Worker URL, and register
    `https://<your-worker>/mcp` with the bearer header in your MCP client.
@@ -374,13 +383,13 @@ than trusting a table here.
 |---|---|---|---|
 | Price model | Free, MIT; Cloudflare free tier | Per-location subscription | Free code; you run a server |
 | Deploy | Cloudflare Workers + D1, no server/Docker | SaaS only | Typically Docker + a database server |
-| Agent access | 35 MCP tools, multi-client | AI reply features inside their UI | Varies; MCP support varies |
+| Agent access | 36 MCP tools, multi-client | AI reply features inside their UI | Varies; MCP support varies |
 | Approval safety | Exact-payload hash, single-use, 15-min, separate human token | Approval usually optional/in-app | Approval inbox in some |
 | Reports | Weekly text + structured data via MCP/dashboard | Built-in dashboards | Built-in dashboards |
 
 ## Known limits
 
-Current as of v2.9.0 (2027-01-01). Verified locally with the test suite and
+Current as of v2.10.0 (2027-01-01). Verified locally with the test suite and
 direct demo endpoint/tool exercise; not yet verified against a live public
 deployment.
 
@@ -401,18 +410,24 @@ deployment.
   migration 0005) so one client's token cannot touch another's location.
   Unbound legacy clients are allowed with a warning in the approval response.
 - **Single global MCP bearer:** one agent token can read/write every client
-  (agency-admin model). No per-client scoping yet — do not hand the MCP token
-  to clients.
+  (agency-admin model). A per-client scope library (`src/client-scope.mjs`)
+  exists but is **not wired** to any token issuer yet — no per-client scoping
+  is enforced. Do not hand the MCP token to clients.
 - **Rate limits are best-effort in-isolate** (auth failures, approvals,
   connect, pubsub, MCP). Add a Cloudflare WAF rate-limiting rule for hard
   enforcement.
-- **`/pubsub` events are stored, not verified as Google-signed:** the
-  shared-secret header check stops casual forgery; OIDC verification of
-  Google's push JWT is not implemented.
+- **`/pubsub` OIDC is opt-in and not yet live-verified:** with both
+  `PUBSUB_OIDC_*` vars set, push tokens are verified as Google-signed
+  (RS256/JWKS, exact audience + service account) and the shared secret is
+  never accepted; this has only been exercised against test keys, not a
+  live Google push delivery. Without them, the shared-secret header (via a
+  relay you control) is the only check. Events are stored, never alerted.
 - **Disconnect:** `POST /clients/{id}/disconnect` (approval bearer) or the
   approval-gated `gbp_disconnect_client` tool revokes the Google grant (best
   effort), deletes the stored token value, marks the client revoked and
-  cancels queued posts/pending proposals. `google_email` is not populated yet.
+  cancels queued posts/pending proposals and bumps the connection epoch, so
+  approvals/proposals minted before a disconnect/reconnect can never execute
+  after it (pre-`0007` approvals/proposals likewise fail closed).
 - **No Q&A management:** Google's Business Profile Q&A API is not called by
   this code (no tool exists), so questions/answers cannot be listed or
   answered here — use the Google Maps/Business Profile UI. Adding it needs
@@ -423,7 +438,8 @@ deployment.
 
 - [x] Authenticated real-data dashboard (`/app`, read-only; `/dashboard` stays public demo)
 - [ ] Per-client MCP scoping + per-approver identity
-- [ ] New-review alerts (Pub/Sub OIDC verification + notification delivery;
+- [ ] New-review alerts (Pub/Sub OIDC verification shipped opt-in in v2.10.0,
+      pending live-delivery verification; notification delivery still to do —
       today events are stored only)
 - [x] Normalised performance/keywords inside weekly reports + dashboard
 - [x] Approval-queue proposals + revoke/disconnect tool

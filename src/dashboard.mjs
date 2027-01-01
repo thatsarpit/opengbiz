@@ -525,11 +525,13 @@ export function dashboardHtml({ report = {}, audit = {}, drafts = {}, reviews = 
 /** Demo dashboard assembled from sample data only — zero secrets, no network. */
 export function demoDashboardHtml() {
   const reviews = demoReviews;
+  const audit = profileAudit({ location: demoLocation, media: demoMedia, posts: demoPosts, reviews });
   const report = weeklyReport({ label: DEMO_CLIENT.label, reviews,
-    performance: demoPerformance, keywords: demoKeywords });
+    performance: demoPerformance, keywords: demoKeywords,
+    posts: demoPosts, completeness: audit.completeness });
   return dashboardHtml({
     report,
-    audit: profileAudit({ location: demoLocation, media: demoMedia, posts: demoPosts, reviews }),
+    audit,
     drafts: bulkDrafts(reviews, { business_name: "Demo Café" }),
     reviews: reviews.map(compactReview)
       .sort((a, b) => (a.replied - b.replied) || ((a.stars ?? 9) - (b.stars ?? 9))),

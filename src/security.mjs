@@ -203,3 +203,30 @@ export function csrfOriginOk(req) {
   if (!origin) return false;
   try { return new URL(origin).origin === new URL(req.url).origin; } catch { return false; }
 }
+
+// --- Connection epoch (M5) ---------------------------------------------------
+// Per-client counter bumped on every disconnect and every (re)connect.
+// Approvals/proposals are stamped with the epoch at mint time and may only
+// execute while it still equals the client's current epoch, so nothing minted
+// under a previous Google connection survives a disconnect/reconnect.
+// Fail closed: a missing/corrupt epoch on either side never matches.
+export function normalizeConnectionEpoch(v) {
+  if (typeof v === "number")
+    return Number.isSafeInteger(v) && v >= 1 ? v : null;
+  if (typeof v === "string" && /^[1-9]\d*$/.test(v)) {
+    const n = Number(v);
+    return Number.isSafeInteger(n) ? n : null;
+  }
+  return null; // null/undefined/bool/float/0/negative/junk: no epoch, no pass
+}
+export function connectionEpochMatches(mintedEpoch, currentEpoch) {
+  const minted = normalizeConnectionEpoch(mintedEpoch);
+  const current = normalizeConnectionEpoch(currentEpoch);
+  return minted !== null && current !== null && minted === current;
+}
+export function connectionEpochStaleError(message =
+  "connection changed since this was approved/proposed (client disconnected or reconnected); re-propose and re-approve under the current connection") {
+  const e = new Error(message);
+  e.code = "connection_epoch_stale";
+  return e;
+}

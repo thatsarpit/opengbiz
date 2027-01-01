@@ -20,18 +20,20 @@ npx wrangler d1 execute opengbiz --remote --file=migrations/0003_security.sql
 npx wrangler d1 execute opengbiz --remote --file=migrations/0004_indexes.sql
 npx wrangler d1 execute opengbiz --remote --file=migrations/0005_client_bindings.sql
 npx wrangler d1 execute opengbiz --remote --file=migrations/0006_proposals.sql
+npx wrangler d1 execute opengbiz --remote --file=migrations/0007_connection_epoch.sql
 npx wrangler secret put GOOGLE_CLIENT_ID
 npx wrangler secret put GOOGLE_CLIENT_SECRET
 npx wrangler secret put MCP_BEARER_TOKEN        # agent-held, 16+ chars
 npx wrangler secret put APPROVAL_BEARER_TOKEN   # DIFFERENT, human-held
 npx wrangler secret put DASHBOARD_BEARER_TOKEN  # DIFFERENT again; enables /app
 npx wrangler secret put TOKEN_ENCRYPTION_KEY    # openssl rand -base64 32
-npx wrangler secret put PUBSUB_SECRET           # optional; enables /pubsub
+npx wrangler secret put PUBSUB_SECRET           # optional; /pubsub secret mode
+# …or OIDC mode: PUBSUB_OIDC_AUDIENCE + PUBSUB_OIDC_SERVICE_ACCOUNT (both or neither)
 npx wrangler deploy
 curl -s https://<your-worker>/health
 ```
 
-Expected: `{"ok":true,"service":"gbp-api","app":"OpenGBiz","version":"2.9.0",...}`.
+Expected: `{"ok":true,"service":"gbp-api","app":"OpenGBiz","version":"2.10.0",...}`.
 Then open `/demo` and `/dashboard` (sample data) on your Worker URL, and
 `/app` for the authenticated live dashboard.
 

@@ -38,12 +38,12 @@ crons = ["*/15 * * * *"]
 GOOGLE_APP_STATUS = "testing"
 
 # D1 binding. The code reads env.DB and uses gbp_-prefixed tables only, so:
-#  - Fresh install: create a new D1 (above) and apply migrations 0001-0006.
+#  - Fresh install: create a new D1 (above) and apply migrations 0001-0007.
 #  - Existing/shared D1 (e.g. an account at its D1 database limit): point
 #    database_name/database_id at that existing database instead. The gbp_
 #    tables coexist with other apps' tables; no other table is touched.
 #    Read the "existing database" section of DEPLOY.md BEFORE applying
-#    migrations there — 0003 must run exactly once.
+#    migrations there — 0003/0005/0007 must each run exactly once.
 # migrations_dir + the default d1_migrations tracking table make
 # `wrangler d1 migrations apply` apply only unapplied files, in order.
 [[d1_databases]]
@@ -61,5 +61,8 @@ migrations_dir = "migrations"
 #   APPROVAL_BEARER_TOKEN   human-held only, >=16 chars, MUST differ from MCP
 #   TOKEN_ENCRYPTION_KEY    base64 of exactly 32 random bytes
 #   PUBSUB_SECRET           optional; /pubsub disabled (503) until set
+#   PUBSUB_OIDC_AUDIENCE    optional; with PUBSUB_OIDC_SERVICE_ACCOUNT, requires
+#   PUBSUB_OIDC_SERVICE_ACCOUNT  Google-signed OIDC push on /pubsub instead of
+#                           the shared secret (both or neither; see DEPLOY.md)
 #   DASHBOARD_BEARER_TOKEN  human viewer login for /app, distinct from both
 #                           bearers above; /app fails closed (503) until set

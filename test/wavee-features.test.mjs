@@ -31,14 +31,16 @@ function fakeDb() {
       if (/FROM gbp_proposals WHERE client_id=\? AND payload_hash=\?/.test(sql)) {
         const p = tables.proposals.find(x => x.client_id === this.args[0] &&
           x.payload_hash === this.args[1] && x.status === "pending" &&
-          x.expires_at > this.args[2]);
+          x.expires_at > this.args[2] &&
+          (!/connection_epoch=\?/.test(sql) || x.connection_epoch === this.args[3]));
         return p ? { id: p.id, expires_at: p.expires_at } : null; }
       if (/FROM gbp_proposals WHERE id=\?/.test(sql))
         return tables.proposals.find(p => p.id === this.args[0]) || null;
       if (/FROM gbp_clients WHERE id=\?/.test(sql)) {
         const c = tables.clients.find(x => x.id === this.args[0]);
         if (!c || (/revoked=0/.test(sql) && c.revoked)) return null;
-        return { ...c, allowed_resources: c.allowed_resources ?? null };
+        return { ...c, allowed_resources: c.allowed_resources ?? null,
+          connection_epoch: c.connection_epoch ?? 1 };
       }
       if (/FROM gbp_client_voice/.test(sql))
         return tables.voice.find(v => v.client_id === this.args[0]) || null;
@@ -72,20 +74,28 @@ function fakeDb() {
         tables.audit.push({ id: ++auditId, client_id: a[0], tool: a[1], detail: a[2],
           created_at: "2027-01-01 00:00:00" });
       else if (/INSERT INTO gbp_approvals/.test(sql))
-        tables.approvals.push({ id: a[0], payload_hash: a[1], expires_at: a[2], used: 0 });
+        tables.approvals.push({ id: a[0], payload_hash: a[1], expires_at: a[2],
+          client_id: a[3] ?? null, connection_epoch: a[4] ?? null, used: 0 });
       else if (/UPDATE gbp_approvals SET used=1/.test(sql)) {
         const r = tables.approvals.find(x => x.id === a[0] && !x.used &&
-          x.payload_hash === a[1] && x.expires_at > a[2]);
+          x.payload_hash === a[1] && x.expires_at > a[2] &&
+          (!/connection_epoch/.test(sql) || (x.client_id === a[3] &&
+            tables.clients.some(c => c.id === a[4] && !c.revoked &&
+              (c.connection_epoch ?? 1) === x.connection_epoch))));
         if (r) r.used = 1;
         return { meta: { changes: r ? 1 : 0 } }; }
       else if (/INSERT INTO gbp_proposals/.test(sql))
         tables.proposals.push({ id: a[0], client_id: a[1], tool: a[2],
           payload_json: a[3], payload_hash: a[4], preview: a[5], status: "pending",
           created_by: "agent", created_at: "2027-01-01 00:00:00", expires_at: a[6],
-          decided_at: null, decision_note: null, approval_id: null });
+          decided_at: null, decision_note: null, approval_id: null,
+          connection_epoch: a[7] ?? null });
       else if (/UPDATE gbp_proposals SET status=\?/.test(sql)) {
         const r = tables.proposals.find(x => x.id === a[3] && x.status === "pending" &&
-          x.expires_at > a[4]);
+          x.expires_at > a[4] &&
+          (!/SELECT connection_epoch FROM gbp_clients/.test(sql) ||
+            tables.clients.some(c => c.id === x.client_id && !c.revoked &&
+              (c.connection_epoch ?? 1) === x.connection_epoch)));
         if (r) { r.status = a[0]; r.approval_id = a[1]; r.decision_note = a[2];
           r.decided_at = "2027-01-01 01:00:00"; }
         return { meta: { changes: r ? 1 : 0 } }; }
@@ -97,7 +107,8 @@ function fakeDb() {
         return { meta: { changes: n } }; }
       else if (/UPDATE gbp_clients SET revoked=1/.test(sql)) {
         const c = tables.clients.find(x => x.id === a[0]);
-        if (c) { c.revoked = 1; c.refresh_token_enc = ""; }
+        if (c) { c.revoked = 1; c.refresh_token_enc = "";
+          c.connection_epoch = (c.connection_epoch ?? 1) + 1; }
         return { meta: { changes: c ? 1 : 0 } }; }
       else if (/UPDATE gbp_scheduled_posts SET status='cancelled'/.test(sql)) {
         let n = 0;
@@ -235,7 +246,7 @@ test("proposals: reject, expiry, invalid payload, unknown client/proposal", asyn
 
 test("proposals: MCP tools propose/list; dashboard session sees real queue", async () => {
   const e = env(); await seed(e);
-  assert.equal(TOOLS.length, 35);
+  assert.equal(TOOLS.length, 36);
   const made = await callTool(e, "gbp_propose_write",
     { tool: "gbp_reply_review", payload: PAYLOAD });
   assert.equal(made.status, "pending");

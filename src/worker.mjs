@@ -3,7 +3,10 @@
 //   MCP_BEARER_TOKEN (agent/MCP only), APPROVAL_BEARER_TOKEN (human approval +
 //   connect-link creation; MUST differ from MCP token, never given to the agent),
 //   TOKEN_ENCRYPTION_KEY (base64 32 bytes), PUBSUB_SECRET (optional; /pubsub is
-//   disabled until set), DASHBOARD_BEARER_TOKEN (human viewer login for the
+//   disabled until set — OR set BOTH PUBSUB_OIDC_AUDIENCE +
+//   PUBSUB_OIDC_SERVICE_ACCOUNT to require Google-signed OIDC push instead;
+//   when either OIDC var is set the shared secret is never accepted),
+//   DASHBOARD_BEARER_TOKEN (human viewer login for the
 //   read-only live dashboard at /app; MUST differ from MCP + approval tokens).
 //   Bindings: DB (D1). Cron publishes approved scheduled posts.
 import { makeClient, refreshAccessToken, summarizeReviews, compactReview, replyGuardrails, SCOPE,
@@ -12,19 +15,23 @@ import { demoClient, isDemo, DEMO_CLIENT, DEMO_ACCOUNT_LOCATION, DEMO_LOCATION }
 import { weeklyReport } from "./report.mjs";
 import { APP_NAME, VERSION } from "./config.mjs";
 import { bulkDrafts, TEMPLATE_CATALOG, DEFAULT_VOICE } from "./templates.mjs";
-import { profileAudit } from "./audit-profile.mjs";
+import { profileAudit, locationCompleteness } from "./audit-profile.mjs";
 import { competitorSnapshot, DEMO_COMPETITORS } from "./competitor.mjs";
 import { validatePost, validateScheduledPost, runScheduler } from "./scheduler.mjs";
 import { onboardingStatus, tokenAlerts, validateMedia } from "./onboarding.mjs";
 import { demoDashboardHtml, docsHtml, openApiJson } from "./pages.mjs";
 import { handleDashboardRoute } from "./dashboard-api.mjs";
 import { insertProposal, getProposal, listProposals, claimProposalDecision, proposalFloodCheck, MAX_PENDING_PER_CLIENT,
-  publicProposal, proposalStatus, PROPOSAL_STATUSES } from "./proposals.mjs";
+  publicProposal, proposalStatus, PROPOSAL_STATUSES, getConnectionEpoch, assertProposalCurrentEpoch,
+  insertApprovalRecord, consumeApprovalRecord, epochMigrationRequiredError } from "./proposals.mjs";
+import { listPostsOperator, POST_LIST_FILTERS, POST_LIST_SORTS } from "./posts-operator.mjs";
+import { bindingChecklist, checklistText } from "./onboarding-checklist.mjs";
+import { verifyPubsubRequest, createGoogleJwksResolver } from "./pubsub-oidc.mjs";
 import { filterReviews, ratingTrend, REVIEW_FILTERS, REVIEW_SORTS } from "./insights.mjs";
 import { bearerOk, secretConfigured, timingSafeEqualStr, canonicalStringify, redactSecrets,
   isClientId, isAccountName, isLocationName, isAccountLocation, isReviewId, isPostName,
   isMediaName, isPubsubTopic, isPublicHttpsUrl, createRateLimiter, signState, verifyState,
-  clampInt, findUnsafeUrls } from "./security.mjs";
+  clampInt, findUnsafeUrls, connectionEpochStaleError } from "./security.mjs";
 const HOME_HTML=`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${APP_NAME}</title></head><body>
 <h1>${APP_NAME}</h1><p>${APP_NAME} helps local businesses and their agency manage Google Business Profiles:
 read and reply to reviews with human approval, publish posts, update profile information, and view performance reports.</p>
@@ -46,7 +53,7 @@ const WRITE_TOOLS = new Set(["gbp_reply_review","gbp_delete_reply","gbp_create_p
   "gbp_set_notifications","gbp_schedule_post","gbp_disconnect_client"]);
 const OPT = ["approval_id","summary_only","limit","offset","unreplied_only","metrics","account_location",
   "location","label","days","voice","competitors","you","start","end","start_month","end_month","status","update_mask","account",
-  "filter","q","sort","min_stars","max_stars","ttl_hours","reason"];
+  "filter","q","sort","min_stars","max_stars","ttl_hours","reason","topic_type"];
 const TOOLS = [
   ["gbp_list_clients","List connected clients with token status",{}],
   ["gbp_client_status","Per-client token/health status",{client_id:"string"}],
@@ -65,6 +72,7 @@ const TOOLS = [
   ["gbp_search_keywords","Monthly search keywords",{client_id:"string",location:"locations/{id}",start_month:"YYYY-MM",end_month:"YYYY-MM"}],
   ["gbp_weekly_report","Weekly summary report (text + structured) returned via MCP; no built-in email or messaging sender — delivery is up to you. client_id=demo works with sample data, no Google needed.",{client_id:"string",account_location:"string",location:"string",label:"string",days:"number"}],
   ["gbp_list_posts","List local posts",{client_id:"string",account_location:"string"}],
+  ["gbp_posts_operator","Read-only operator view: scheduled queue + published Google posts for one location, merged/filtered/sorted (filter all|scheduled|published|queued|due|publishing|failed|cancelled|live|rejected|processing, sort operator|publish_asc|publish_desc|newest|oldest, q search, topic_type). Counts cover fetched rows only; unknown post state is never shown as live.",{client_id:"string",account_location:"string",filter:"string",sort:"string",status:"string",q:"string",topic_type:"string",limit:"number",offset:"number"}],
   ["gbp_list_media","List profile media",{client_id:"string",account_location:"string"}],
   ["gbp_list_scheduled_posts","List scheduled-post queue for a client",{client_id:"string",status:"string"}],
   ["gbp_cancel_scheduled_post","Cancel a queued scheduled post (internal queue, bearer+audit)",{client_id:"string",scheduled_id:"string"}],
@@ -179,6 +187,10 @@ const limiters = {
   pubsub: createRateLimiter({ limit: 120, windowMs: 60e3 }),
 };
 const clientIp = req => req.headers.get("cf-connecting-ip") || "unknown"; // never trust spoofable XFF
+// Pub/Sub OIDC (opt-in): lazy per-isolate Google JWKS resolver with cache.
+let pubsubJwksResolver = null;
+const getPubsubJwksResolver = () =>
+  (pubsubJwksResolver ??= createGoogleJwksResolver());
 async function readJsonBody(req, maxBytes) {
   const len = Number(req.headers.get("content-length") || 0);
   if (len > maxBytes) throw err("payload_too_large", `body over ${maxBytes} bytes`);
@@ -222,10 +234,12 @@ async function consumeApproval(env, tool, args) {
     throw err("approval_required", "write blocked: approval_id required (exact-payload approval)");
   const { approval_id, ...payload } = args;
   const hash = await sha256(canonicalStringify({ tool, payload }));
-  const r = await env.DB.prepare(
-    "UPDATE gbp_approvals SET used=1 WHERE id=? AND used=0 AND payload_hash=? AND expires_at>?")
-    .bind(approval_id, hash, new Date().toISOString()).run();
-  if ((r.meta?.changes || 0) !== 1)
+  // Atomic consume incl. connection-epoch check (migration 0007): an approval
+  // minted under a previous connection can never execute after disconnect/
+  // reconnect. migration_required propagates (503 at HTTP layer).
+  const consumed = await consumeApprovalRecord(env,
+    { id: approval_id, payloadHash: hash, clientId: args.client_id });
+  if (!consumed)
     throw err("approval_invalid", "write blocked: approval invalid/expired/mismatched/already used");
 }
 // --- Wave E: proposals + disconnect -----------------------------------------
@@ -242,19 +256,21 @@ async function createProposal(env, tool, payload, ttlHours) {
   const canonical = canonicalStringify({ tool, payload });
   const preview = approvalPreview(tool, payload);
   const payloadHash = await sha256(canonical);
-  const flood = await proposalFloodCheck(env, payload.client_id, payloadHash);
+  const flood = await proposalFloodCheck(env, payload.client_id, payloadHash, validated.connectionEpoch);
   if (flood.duplicateId)
     return { proposal_id: flood.duplicateId, status: "pending", tool,
-      client_id: payload.client_id, duplicate: true, preview, payload,
+      client_id: payload.client_id, connection_epoch: validated.connectionEpoch,
+      duplicate: true, preview, payload,
       canonical_payload: canonical, expires_at: flood.duplicateExpiresAt,
       note: "Identical proposal already pending — returning it instead of flooding the queue. NOT an approval." };
   if (flood.pending >= MAX_PENDING_PER_CLIENT)
     throw err("proposal_queue_full",
       `client ${payload.client_id} already has ${flood.pending} pending proposals (cap ${MAX_PENDING_PER_CLIENT}); a human must decide some first`);
   const expiresAt = await insertProposal(env, { id, clientId: payload.client_id, tool,
-    payload, payloadHash, preview, ttlHours });
+    payload, payloadHash, preview, ttlHours, connectionEpoch: validated.connectionEpoch });
   await audit(env, payload.client_id, "proposal_created", `${tool} ${id}`);
   return { proposal_id: id, status: "pending", tool, client_id: payload.client_id,
+    connection_epoch: validated.connectionEpoch,
     client_label: validated.binding.label, preview, payload, canonical_payload: canonical,
     expires_at: expiresAt,
     binding: { mode: validated.binding.mode, allowed_resources: validated.binding.allowed,
@@ -269,8 +285,9 @@ async function mintApproval(env, tool, payload, validated, presetId = null) {
   const id = presetId || crypto.randomUUID();
   const canonical = canonicalStringify({ tool, payload });
   if (!presetId) {
-    await env.DB.prepare("INSERT INTO gbp_approvals(id,payload_hash,expires_at) VALUES(?,?,?)")
-      .bind(id, await sha256(canonical), new Date(Date.now() + 15 * 60e3).toISOString()).run();
+    await insertApprovalRecord(env, { id, payloadHash: await sha256(canonical),
+      expiresAt: new Date(Date.now() + 15 * 60e3).toISOString(),
+      clientId: payload.client_id, connectionEpoch: validated.connectionEpoch });
     await audit(env, payload.client_id, "approval_created", tool);
   }
   const target = payload.account_location || payload.location || payload.post_name ||
@@ -281,6 +298,7 @@ async function mintApproval(env, tool, payload, validated, presetId = null) {
     ...(tool === "gbp_update_post" ? { update_mask: payload.update_mask || "summary" } : {}) };
   const binding = validated.binding;
   return { approval_id: id, expires_in_minutes: 15, tool, client_id: payload.client_id,
+    connection_epoch: validated.connectionEpoch ?? null,
     client_label: binding.label, target, preview, payload, canonical_payload: canonical,
     executed_payload,
     binding: { mode: binding.mode, allowed_resources: binding.allowed, matched: binding.matched },
@@ -301,8 +319,16 @@ async function disconnectClient(env, clientId, reason) {
   let googleRevoked = false;
   try { const refresh = await dec(env, clientId, row.refresh_token_enc);
     await revokeGoogleToken(refresh); googleRevoked = true; } catch { /* token already unusable */ }
-  await env.DB.prepare("UPDATE gbp_clients SET revoked=1, refresh_token_enc='' WHERE id=?")
-    .bind(clientId).run();
+  try {
+    // Bump the connection epoch in the same statement: every approval/proposal
+    // stamped before this disconnect becomes unexecutable atomically.
+    await env.DB.prepare(`UPDATE gbp_clients SET revoked=1, refresh_token_enc='',
+      connection_epoch=COALESCE(connection_epoch,1)+1 WHERE id=?`)
+      .bind(clientId).run();
+  } catch (e) {
+    if (/no such column|has no column/i.test(String(e.message || e)))
+      throw epochMigrationRequiredError();
+    throw e; }
   let cancelledPosts = 0, cancelledProposals = 0;
   try { const r = await env.DB.prepare(
     "UPDATE gbp_scheduled_posts SET status='cancelled' WHERE client_id=? AND status='queued'")
@@ -514,7 +540,20 @@ async function validateWriteArgs(env, name, a, { mint = false } = {}) {
   // Binding last (after format checks): a cross-client target never mints and
   // never consumes an approval. Label from the client row for the preview.
   const binding = enforceBinding(await clientBinding(env, a.client_id), a.client_id, writeTargets(name, a));
-  return { mediaNorm, binding: { ...binding, label: binding.label || row.label || null } };
+  // Mint path stamps the current connection epoch (migration 0007), fail
+  // closed: revoked/missing client or a null/corrupt epoch never mints, and a
+  // pre-0007 DB throws migration_required instead of minting unstamped.
+  // Execution path needs no stamp — consumeApprovalRecord checks atomically.
+  let connectionEpoch = null;
+  if (mint) {
+    const current = await getConnectionEpoch(env, a.client_id);
+    if (!current || current.revoked || current.epoch === null)
+      throw connectionEpochStaleError(
+        "client connection is revoked or has no valid connection epoch; reconnect before proposing/approving writes");
+    connectionEpoch = current.epoch;
+  }
+  return { mediaNorm, connectionEpoch,
+    binding: { ...binding, label: binding.label || row.label || null } };
 }
 function dateRange(a) { // performance defaults: last 7 days; validate real dates
   const iso = d => d.toISOString().slice(0, 10);
@@ -640,8 +679,15 @@ async function callTool(env, name, a) {
       else throw err("missing_competitors", "pass you + competitors[] public data (name,rating,reviews,photos,website,source) — no scraping"); }
     else if (name === "gbp_onboarding_status") {
       needClient();
-      if (!isDemo(a.client_id) && !(await clientRow(env, a.client_id))) {
-        out = onboardingStatus({ client: null, token: null, accounts: null, locations: null, reviewsOk: null });
+      const approvalFlags = {
+        approvalTokenSet: secretConfigured(env.APPROVAL_BEARER_TOKEN),
+        approvalTokenDistinct: secretConfigured(env.APPROVAL_BEARER_TOKEN) &&
+          env.APPROVAL_BEARER_TOKEN !== env.MCP_BEARER_TOKEN };
+      const existingRow = isDemo(a.client_id) ? null : await clientRow(env, a.client_id);
+      if (!isDemo(a.client_id) && (!existingRow || existingRow.revoked)) {
+        const checklist = bindingChecklist({ client: existingRow || null, ...approvalFlags });
+        out = { ...onboardingStatus({ client: existingRow || null, token: null, accounts: null, locations: null, reviewsOk: null }),
+          checklist, checklist_text: checklistText(checklist) };
       } else {
         const c = await clientFor(env, a.client_id);
         let client, token;
@@ -652,7 +698,23 @@ async function callTool(env, name, a) {
         if (accounts?.length) { try { locations = await c.listLocations(a.account && isAccountName(a.account) ? a.account : accounts[0].name); } catch { locations = null; } }
         const al = a.account_location || (isDemo(a.client_id) ? DEMO_ACCOUNT_LOCATION : null);
         if (al && isAccountLocation(al)) { try { await c.listReviews(al); reviewsOk = true; } catch { reviewsOk = false; } }
-        out = onboardingStatus({ client, token, accounts, locations, reviewsOk }); } }
+        // Binding checklist (unknown != fail): only evidence actually fetched
+        // is passed; unfetched pieces stay "unknown", never failures.
+        let binding;
+        if (!isDemo(a.client_id)) {
+          try { binding = await clientBinding(env, a.client_id); }
+          catch (e) { binding = e.code === "tenant_binding_invalid" ? "corrupt" : undefined; } }
+        const target = (al && isAccountLocation(al)) ? al
+          : (accounts?.length && locations?.length && isLocationName(locations[0].name)
+            ? `${accounts[0].name}/${locations[0].name}` : null);
+        let photosCount = null;
+        if (target) { try { const media = await c.listMedia(target);
+          if (Array.isArray(media)) photosCount = media.length; } catch { photosCount = null; } }
+        const checklist = bindingChecklist({ client, token, binding, target,
+          location: locations === null ? undefined : (locations[0] ?? null),
+          photosCount, reviewsOk: reviewsOk ?? undefined, ...approvalFlags });
+        out = { ...onboardingStatus({ client, token, accounts, locations, reviewsOk }),
+          checklist, checklist_text: checklistText(checklist) }; } }
     else {
       needClient();
       const c = await clientFor(env, a.client_id);
@@ -742,9 +804,52 @@ async function callTool(env, name, a) {
                 if (prev) performance.previous_week = prev.metrics; } catch { /* deltas optional */ } }
             try { keywords = normalizeKeywords(await c.searchKeywords(loc, m.start, m.end)); }
             catch { keywords = []; } }
+          // Report v2 inputs, fetched best-effort: a failed fetch stays
+          // null => that section reports "unknown", never a fake failure.
+          let posts = null, completeness = null;
+          try { const fetched = await c.listPosts(needAL());
+            if (Array.isArray(fetched)) posts = fetched; } catch { posts = null; }
+          if (loc) { try { const location = await c.getLocation(loc);
+              let photosCount = null;
+              try { const media = await c.listMedia(needAL());
+                if (Array.isArray(media)) photosCount = media.length; } catch { /* unknown */ }
+              if (location) completeness = locationCompleteness(location, { photosCount });
+            } catch { completeness = null; } }
           out = weeklyReport({ label: String(a.label || (isDemo(a.client_id) ? DEMO_CLIENT.label : a.client_id)).slice(0, 120),
-            reviews, performance, keywords, days: clampInt(a.days, 7, 1, 90) }); break; }
+            reviews, performance, keywords, posts, completeness,
+            sampleCapped: !!reviews.truncated,
+            days: clampInt(a.days, 7, 1, 90) }); break; }
         case "gbp_list_posts": out = await c.listPosts(needAL()); break;
+        case "gbp_posts_operator": {
+          const al = needAL();
+          if (a.filter !== undefined && !POST_LIST_FILTERS.includes(a.filter))
+            throw invalid(`filter must be one of ${POST_LIST_FILTERS.join("|")}`);
+          if (a.sort !== undefined && !POST_LIST_SORTS.includes(a.sort))
+            throw invalid(`sort must be one of ${POST_LIST_SORTS.join("|")}`);
+          if (a.status !== undefined &&
+              !["queued","publishing","published","failed","cancelled","live","rejected","processing","unknown"].includes(a.status))
+            throw invalid("status invalid");
+          if (a.topic_type !== undefined &&
+              !["STANDARD","EVENT","OFFER","ALERT"].includes(String(a.topic_type).toUpperCase()))
+            throw invalid("topic_type must be STANDARD|EVENT|OFFER|ALERT");
+          const published = await c.listPosts(al);
+          let scheduled = [];
+          if (!isDemo(a.client_id)) {
+            const { results } = await env.DB.prepare(
+              "SELECT id,client_id,account_location,post_json,publish_at,status,created_at,published_at,attempts,result FROM gbp_scheduled_posts WHERE client_id=? ORDER BY publish_at LIMIT 200")
+              .bind(a.client_id).all();
+            scheduled = results || []; }
+          out = { client_id: a.client_id, account_location: al,
+            scheduled_capped: scheduled.length >= 200,
+            ...listPostsOperator({ scheduled,
+              published: Array.isArray(published) ? published : [],
+              filter: a.filter || "all", sort: a.sort || "operator",
+              status: a.status || null, topicType: a.topic_type || null,
+              q: typeof a.q === "string" ? a.q : "",
+              clientId: isDemo(a.client_id) ? null : a.client_id,
+              accountLocation: al, limit: a.limit, offset: a.offset,
+              sampleCapped: !!published?.truncated }) };
+          break; }
         case "gbp_list_media": out = await c.listMedia(needAL()); break;
         case "gbp_reply_review": out = await c.replyReview(a.account_location, a.review_id, a.comment); break;
         case "gbp_delete_reply": out = await c.deleteReply(a.account_location, a.review_id); break;
@@ -938,25 +1043,57 @@ export default {
         return text("This connect link was already used. Ask for a fresh link.", 400); }
       await env.DB.prepare("UPDATE gbp_connect_nonces SET used=1 WHERE client_id=? AND used=0").bind(verified.client_id).run();
       const label = String(verified.label || verified.client_id).slice(0, 80);
-      await env.DB.prepare(`INSERT INTO gbp_clients(id,label,refresh_token_enc,google_email) VALUES(?,?,?,?)
-        ON CONFLICT(id) DO UPDATE SET label=excluded.label,refresh_token_enc=excluded.refresh_token_enc,
-          google_email=COALESCE(excluded.google_email,gbp_clients.google_email),revoked=0,created_at=CURRENT_TIMESTAMP`)
-        .bind(verified.client_id, label, await enc(env, verified.client_id, j.refresh_token), verifiedEmail).run();
+      try {
+        // (Re)connect bumps the connection epoch in the same statement, so
+        // approvals/proposals minted under the previous connection (possibly
+        // a different Google account) can never execute under this one.
+        await env.DB.prepare(`INSERT INTO gbp_clients(id,label,refresh_token_enc,google_email) VALUES(?,?,?,?)
+          ON CONFLICT(id) DO UPDATE SET label=excluded.label,refresh_token_enc=excluded.refresh_token_enc,
+            google_email=COALESCE(excluded.google_email,gbp_clients.google_email),revoked=0,created_at=CURRENT_TIMESTAMP,
+            connection_epoch=COALESCE(gbp_clients.connection_epoch,1)+1`)
+          .bind(verified.client_id, label, await enc(env, verified.client_id, j.refresh_token), verifiedEmail).run();
+      } catch (e) {
+        if (/no such column|has no column/i.test(String(e.message || e))) {
+          await revokeGoogleToken(j.refresh_token);
+          return text("Server migration required (0007_connection_epoch.sql) before clients can connect. Ask the operator to apply migrations first.", 503); }
+        throw e; }
       await audit(env, verified.client_id, "oauth_connect", "client connected/reconnected");
       return text(`Connected: ${label}. You can close this tab.`); }
     if (path === "/pubsub") {
       const gate = rateGate(limiters.pubsub, req); if (gate) return gate;
-      if (!secretConfigured(env.PUBSUB_SECRET))
-        return json({ error: { code: "pubsub_disabled", message: "PUBSUB_SECRET is not set; /pubsub is disabled", retryable: false } }, 503);
       // Header only: a ?token= secret leaks into logs/history. Reject query tokens outright.
       if (url.searchParams.has("token"))
-        return json({ error: { code: "unauthorized", message: "pubsub secret must be sent in the x-pubsub-secret header, not the URL", retryable: false } }, 401);
-      const presented = req.headers.get("x-pubsub-secret") || "";
-      if (!timingSafeEqualStr(presented, env.PUBSUB_SECRET)) {
-        if (limiters.authFail.exceeded(clientIp(req)))
-          return json({ error: { code: "rate_limited", message: "too many failed auth attempts; retry later", retryable: true } }, 429);
-        limiters.authFail.record(clientIp(req));
-        return json({ error: { code: "unauthorized", message: "invalid pubsub secret", retryable: false } }, 401); }
+        return json({ error: { code: "unauthorized", message: "pubsub auth must be sent in a header, not the URL", retryable: false } }, 401);
+      // Opt-in OIDC: if EITHER OIDC var is set, OIDC is required and the
+      // shared secret is never accepted as a fallback (no silent either/or).
+      // Partial OIDC config fails closed as misconfigured. Only when neither
+      // OIDC var is set does the legacy shared-secret path run, unchanged.
+      const oidcAudience = String(env.PUBSUB_OIDC_AUDIENCE || "").trim();
+      const oidcServiceAccount = String(env.PUBSUB_OIDC_SERVICE_ACCOUNT || "").trim();
+      if (oidcAudience || oidcServiceAccount) {
+        if (!oidcAudience || !oidcServiceAccount)
+          return json({ error: { code: "pubsub_oidc_misconfigured",
+            message: "PUBSUB_OIDC_AUDIENCE and PUBSUB_OIDC_SERVICE_ACCOUNT must both be set; /pubsub is disabled until OIDC is fully configured", retryable: false } }, 503);
+        try {
+          await verifyPubsubRequest(req, { audience: oidcAudience,
+            allowedEmails: [oidcServiceAccount], resolveKey: getPubsubJwksResolver() });
+        } catch (e) {
+          if (e.code === "oidc_misconfigured")
+            return json({ error: { code: "pubsub_oidc_misconfigured", message: "pubsub OIDC is misconfigured", retryable: false } }, 503);
+          if (limiters.authFail.exceeded(clientIp(req)))
+            return json({ error: { code: "rate_limited", message: "too many failed auth attempts; retry later", retryable: true } }, 429);
+          limiters.authFail.record(clientIp(req));
+          return json({ error: { code: "unauthorized", message: "invalid pubsub OIDC token", retryable: false } }, 401); }
+      } else {
+        if (!secretConfigured(env.PUBSUB_SECRET))
+          return json({ error: { code: "pubsub_disabled", message: "PUBSUB_SECRET is not set; /pubsub is disabled", retryable: false } }, 503);
+        const presented = req.headers.get("x-pubsub-secret") || "";
+        if (!timingSafeEqualStr(presented, env.PUBSUB_SECRET)) {
+          if (limiters.authFail.exceeded(clientIp(req)))
+            return json({ error: { code: "rate_limited", message: "too many failed auth attempts; retry later", retryable: true } }, 429);
+          limiters.authFail.record(clientIp(req));
+          return json({ error: { code: "unauthorized", message: "invalid pubsub secret", retryable: false } }, 401); }
+      }
       const body = await readJsonBody(req, 262144);
       const dataB64 = body?.message?.data;
       if (typeof dataB64 !== "string" || dataB64.length > 90000)
@@ -982,7 +1119,12 @@ export default {
       }
       return json({ ok: true, message_id: messageId || null }); }
     if (path === "/demo") { const c = demoClient();
-      const report = weeklyReport({ label: DEMO_CLIENT.label, reviews: await c.listReviews(), performance: await c.performance(), keywords: await c.searchKeywords() });
+      const demoMedia = await c.listMedia().catch(() => null);
+      const report = weeklyReport({ label: DEMO_CLIENT.label, reviews: await c.listReviews(),
+        performance: await c.performance(), keywords: await c.searchKeywords(),
+        posts: await c.listPosts().catch(() => null),
+        completeness: locationCompleteness(await c.getLocation().catch(() => null) || {},
+          { photosCount: Array.isArray(demoMedia) ? demoMedia.length : null }) });
       return json({ demo: true, note: "Sample data. No Google account needed. Try MCP tools with client_id=demo, or open /dashboard.", report }); }
     if (path === "/dashboard") // public demo only; real data stays behind MCP bearer
       return html(demoDashboardHtml(), { script: true });
@@ -1002,8 +1144,11 @@ export default {
         return json({ error: { code: "invalid_argument", message: "payload must be an object (exact write arguments, without approval_id)", retryable: false } }, 400);
       let validated;
       try { validated = await validateWriteArgs(env, tool, payload, { mint: true }); }
-      catch (e) { return json({ error: { code: e.code || "invalid_argument", message: e.message, retryable: false } }, 400); }
-      return json(await mintApproval(env, tool, payload, validated)); }
+      catch (e) { return json({ error: { code: e.code || "invalid_argument", message: e.message, retryable: false } },
+        e.code === "migration_required" ? 503 : e.code === "connection_epoch_stale" ? 409 : 400); }
+      try { return json(await mintApproval(env, tool, payload, validated)); }
+      catch (e) { return json({ error: { code: e.code || "internal", message: e.message, retryable: false } },
+        e.code === "migration_required" ? 503 : e.code === "connection_epoch_stale" ? 409 : 500); } }
     if (path === "/proposals" && req.method === "POST") {
       // Agent lane (MCP bearer): create a pending proposal. NOT an approval —
       // the approval bearer is deliberately rejected here and the MCP bearer
@@ -1015,6 +1160,7 @@ export default {
         return json(await createProposal(env, body?.tool, body?.payload, body?.ttl_hours), 201);
       } catch (e) {
         const status = e.code === "migration_required" ? 503
+          : e.code === "connection_epoch_stale" ? 409
           : e.code === "unknown_client" ? 404 : 400;
         return json({ error: { code: e.code || "invalid_argument", message: e.message, retryable: false } }, status); } }
     if (path === "/proposals" && req.method === "GET") {
@@ -1070,18 +1216,49 @@ export default {
       if (hash !== row.payload_hash)
         return json({ error: { code: "proposal_hash_mismatch",
           message: "stored payload does not match its proposal hash; refusing to approve", retryable: false } }, 422);
+      // Epoch gate (migration 0007): a proposal minted under a previous
+      // connection can never be approved — reject it and re-propose. The
+      // atomic claim below re-checks in the same UPDATE (authoritative).
+      let currentEpoch;
+      try { currentEpoch = await getConnectionEpoch(env, row.client_id); }
+      catch (e) { return json({ error: { code: e.code || "internal", message: e.message, retryable: false } },
+        e.code === "migration_required" ? 503 : 500); }
+      if (!currentEpoch || currentEpoch.revoked || currentEpoch.epoch === null)
+        return json({ error: { code: "connection_epoch_stale",
+          message: "client is disconnected or has no valid connection epoch; reject this proposal and re-propose after reconnect", retryable: false },
+          proposal: publicProposal(row) }, 409);
+      try { assertProposalCurrentEpoch(row, currentEpoch.epoch); }
+      catch (e) { return json({ error: { code: "connection_epoch_stale", message: e.message, retryable: false },
+        proposal: publicProposal(row) }, 409); }
       let validated;
       try { validated = await validateWriteArgs(env, row.tool, payload, { mint: true }); }
       catch (e) { return json({ error: { code: e.code || "invalid_argument",
-        message: `proposal no longer validates: ${e.message}`, retryable: false } }, 422); }
+        message: `proposal no longer validates: ${e.message}`, retryable: false } },
+        e.code === "migration_required" ? 503 : e.code === "connection_epoch_stale" ? 409 : 422); }
       const approvalId = crypto.randomUUID();
-      const won = await claimProposalDecision(env, proposalId,
-        { status: "approved", approvalId, note: typeof body?.note === "string" ? body.note : null });
-      if (!won) return json({ error: { code: "proposal_already_decided",
-        message: "proposal was decided concurrently", retryable: false } }, 409);
-      // Mint with the claimed approval id so proposal <-> approval are linked.
-      await env.DB.prepare("INSERT INTO gbp_approvals(id,payload_hash,expires_at) VALUES(?,?,?)")
-        .bind(approvalId, hash, new Date(Date.now() + 15 * 60e3).toISOString()).run();
+      let won;
+      try { won = await claimProposalDecision(env, proposalId,
+        { status: "approved", approvalId, requireCurrentEpoch: true,
+          note: typeof body?.note === "string" ? body.note : null }); }
+      catch (e) { return json({ error: { code: e.code || "internal", message: e.message, retryable: false } },
+        e.code === "migration_required" ? 503 : 500); }
+      if (!won) {
+        // Still pending => the epoch moved under us; decided => concurrent decision.
+        let still = null;
+        try { still = await getProposal(env, proposalId); } catch { /* fall through */ }
+        if (still && proposalStatus(still) === "pending")
+          return json({ error: { code: "connection_epoch_stale",
+            message: "connection changed while approving; reject this proposal and re-propose under the current connection", retryable: false },
+            proposal: publicProposal(still) }, 409);
+        return json({ error: { code: "proposal_already_decided",
+          message: "proposal was decided concurrently", retryable: false } }, 409); }
+      // Mint with the claimed approval id so proposal <-> approval are linked,
+      // stamped with the validated current epoch (consume re-checks atomically).
+      try { await insertApprovalRecord(env, { id: approvalId, payloadHash: hash,
+        expiresAt: new Date(Date.now() + 15 * 60e3).toISOString(),
+        clientId: row.client_id, connectionEpoch: validated.connectionEpoch }); }
+      catch (e) { return json({ error: { code: e.code || "internal", message: e.message, retryable: false } },
+        e.code === "migration_required" ? 503 : e.code === "connection_epoch_stale" ? 409 : 500); }
       await audit(env, row.client_id, "approval_created", row.tool);
       await audit(env, row.client_id, "proposal_approved", `${row.tool} ${proposalId}`);
       const minted = await mintApproval(env, row.tool, payload, validated, approvalId);
@@ -1100,7 +1277,7 @@ export default {
         if (e.code === "invalid_json") return {}; throw e; });
       try { return json(await disconnectClient(env, clientId, body?.reason)); }
       catch (e) { return json({ error: { code: e.code || "internal", message: e.message, retryable: false } },
-        e.code === "unknown_client" ? 404 : 500); } }
+        e.code === "unknown_client" ? 404 : e.code === "migration_required" ? 503 : 500); } }
     if (path === "/mcp") { // MCP Streamable HTTP (JSON-RPC)
       const gate = rateGate(limiters.mcp, req) || authGate(req, env, "mcp");
       if (gate) return gate;

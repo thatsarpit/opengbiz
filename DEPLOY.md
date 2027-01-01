@@ -3,7 +3,7 @@
 Operator runbook for deploying or upgrading the Worker. Names and placeholders
 only — never paste a real secret value into this file, git, or chat.
 
-Current code: **v2.9.0** (see `CHANGELOG.md`); `/health` reports `2.9.0`
+Current code: **v2.10.0** (see `CHANGELOG.md`); `/health` reports `2.10.0`
 once deployed. A code release is not a deployment — follow the gate below.
 
 > **Pre-deploy gate — all four, every upgrade:**
@@ -76,11 +76,13 @@ npx wrangler d1 migrations list <db> --remote
   runs only the pending files, in order. This is the normal upgrade path.
 - **`gbp_` tables but no `d1_migrations` rows** (migrations were applied by
   hand with `d1 execute --file=…`): do **not** blindly run `migrations
-  apply` — it would re-run `0003_security.sql`, whose two
-  `ALTER TABLE … ADD COLUMN` statements fail with "duplicate column"
+  apply` — it would re-run the run-once `ALTER TABLE … ADD COLUMN`
+  migrations (`0003_security.sql`, `0005_client_bindings.sql`,
+  `0007_connection_epoch.sql`), which fail with "duplicate column"
   (SQLite has no `ADD COLUMN IF NOT EXISTS`). First verify the schema is
   complete (all 8 `gbp_` tables incl. `gbp_proposals`; `gbp_scheduled_posts` has `attempts` and
-  `claimed_at`), back up (§8), then baseline the tracking table once,
+  `claimed_at`; `gbp_clients` has `allowed_resources` and `connection_epoch`),
+  back up (§8), then baseline the tracking table once,
   recording only the files you have verified as applied:
 
   ```sh
@@ -91,7 +93,8 @@ npx wrangler d1 migrations list <db> --remote
       applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL);
     INSERT OR IGNORE INTO d1_migrations (name) VALUES
       ('0001_init.sql'), ('0002_features.sql'),
-      ('0003_security.sql'), ('0004_indexes.sql');  -- add 0005 only if already applied"
+      ('0003_security.sql'), ('0004_indexes.sql');  -- add 0005/0006/0007 rows
+      -- ONLY for files you have verified as already applied"
   npx wrangler d1 migrations list <db> --remote   # expect: no pending
   ```
 
@@ -105,11 +108,18 @@ npx wrangler d1 migrations list <db> --remote
 | `0004_indexes.sql` | housekeeping/list indexes | Yes |
 | `0005_client_bindings.sql` | client location allowlist + Pub/Sub message dedupe | **No — exactly once** (`ALTER TABLE`s; code runs pre-migration in legacy mode) |
 | `0006_proposals.sql` | approval-queue proposals store (`gbp_proposals`) | Yes (`IF NOT EXISTS`) |
+| `0007_connection_epoch.sql` | connection epoch on clients/approvals/proposals (disconnect/reconnect invalidates prior approvals+proposals) | **No — exactly once** (`ALTER TABLE`s; apply BEFORE v2.10.0 code — mint/approve/consume/connect fail closed with `migration_required` 503 while absent) |
 
-Never edit or rename a migration that has been applied anywhere — tracking
-is by file name. The Worker degrades honestly pre-`0006`: proposal endpoints
-return `migration_required` (503) and the dashboard approvals view says the
-queue is unavailable instead of inventing one.
+Apply migrations in filename order `0001` → `0007`; `0003`, `0005` and
+`0007` are run-once (tracked migrations handle this — never re-run them by
+hand). Never edit or rename a migration that has been applied anywhere —
+tracking is by file name. The Worker degrades honestly pre-`0006`: proposal
+endpoints return `migration_required` (503) and the dashboard approvals view
+says the queue is unavailable instead of inventing one. Pre-`0007` it fails
+closed instead: approval/proposal mint, proposal approve, approval consume,
+disconnect and OAuth connect return `migration_required` (503) rather than
+minting unstamped approvals. Approvals/proposals minted before `0007` have
+no epoch and can never execute after it — re-propose/re-approve (intended).
 
 ## 4. Google Cloud: OAuth + API access
 
@@ -157,42 +167,57 @@ in the dashboard: Worker → Settings → Variables and Secrets → Add → type
 | `MCP_BEARER_TOKEN` | Secret | Yes | Agent-held bearer for `POST /mcp`. ≥16 chars (code-enforced), use a long random value, e.g. `openssl rand -base64 32`. Whoever holds it can read every client — never give it to clients. |
 | `APPROVAL_BEARER_TOKEN` | Secret | Yes | Human-held bearer for `POST /approvals` and `POST /connect-link`. ≥16 chars and **must differ from `MCP_BEARER_TOKEN`**; never give it to the agent. Unset/short/equal ⇒ approvals fail closed with 503. |
 | `TOKEN_ENCRYPTION_KEY` | Secret | Yes | Base64 of **exactly 32 random bytes** (`openssl rand -base64 32`). Encrypts stored refresh tokens and signs connect links. Changing it bricks stored tokens and outstanding connect links — every client must reconnect. Back it up in a password manager; there is no recovery. |
-| `PUBSUB_SECRET` | Secret | Optional | Enables `POST /pubsub` (503 until set, ≥16 chars). Header-only: `x-pubsub-secret`. See the limitation in §6 before relying on it. |
+| `PUBSUB_SECRET` | Secret | Optional | Enables `POST /pubsub` in shared-secret mode (503 until set, ≥16 chars). Header-only: `x-pubsub-secret`. Ignored when OIDC mode is configured (below). See §6. |
+| `PUBSUB_OIDC_AUDIENCE` | Var/Secret | Optional, with next | Expected `aud` of Google's Pub/Sub push OIDC token (the audience configured on the push subscription, or the push endpoint URL). Setting it (or the next var) switches `/pubsub` to OIDC-required mode. |
+| `PUBSUB_OIDC_SERVICE_ACCOUNT` | Var/Secret | Optional, with previous | Push subscription service-account email; the token's verified `email` claim must equal it. **Both or neither:** only one set ⇒ `/pubsub` fails closed (503 `pubsub_oidc_misconfigured`); both set ⇒ the shared secret is never accepted. |
 | `GOOGLE_APP_STATUS` | Var | Optional | `testing` (default) or `production`; token-expiry warnings only. The one value that belongs in `[vars]`. |
 | `DASHBOARD_BEARER_TOKEN` | Secret | For `/app` | Human viewer login for the live read-only dashboard at `/app`. ≥16 chars, **must differ from MCP + approval bearers**; `/app` fails closed (503) until set. Exchanged once for an 8-hour HttpOnly session cookie. |
 
 Rotation notes: rotating `MCP_BEARER_TOKEN`/`APPROVAL_BEARER_TOKEN` is a
 config change on the holder's side only. Rotating `PUBSUB_SECRET` means
-updating whatever sends the header. Rotating `TOKEN_ENCRYPTION_KEY` or the
+updating whatever sends the header. Switching `/pubsub` between secret and
+OIDC mode is a config change on both sides (Worker vars + subscription);
+there is deliberately no mode that accepts either credential. Rotating `TOKEN_ENCRYPTION_KEY` or the
 Google client secret is covered above. There is no per-user identity or
 multi-token support yet: one MCP bearer, one approval bearer.
 
 Local dev mirrors these names in `.dev.vars` (copy `.dev.vars.example`;
 gitignored, local values only).
 
-## 6. Pub/Sub notifications (optional, read the limitation)
+## 6. Pub/Sub notifications (optional)
 
 What the code does today: `POST /pubsub` stores the pushed event in
-`gbp_events` and sends no alert. It requires the `x-pubsub-secret` header to
-equal `PUBSUB_SECRET`; a `?token=` query value is rejected outright.
+`gbp_events` (deduped on Pub/Sub `messageId`) and sends no alert. Auth is
+one of two explicit modes — never either/or:
 
-**Limitation:** a direct Google Cloud Pub/Sub push subscription cannot set
-custom headers — it can only attach a Google-signed OIDC `Authorization`
-token, which this code does not verify yet. So a subscription pointed
-straight at `/pubsub` will get 401s. Working options today: put a small relay
-you control between Pub/Sub and the Worker that adds the `x-pubsub-secret`
-header, or leave `PUBSUB_SECRET` unset (endpoint disabled) until OIDC
-verification lands. Do not "fix" this by putting the secret in the URL.
+- **OIDC mode (preferred for direct Google push):** set BOTH
+  `PUBSUB_OIDC_AUDIENCE` and `PUBSUB_OIDC_SERVICE_ACCOUNT`. The Worker then
+  requires a Google-signed RS256 `Authorization: Bearer …` token (issuer
+  `https://accounts.google.com`, exact audience, verified service-account
+  email, expiry/lifetime checks, keys from Google's JWKS with an in-isolate
+  cache) and never accepts `PUBSUB_SECRET`. Configure the push subscription
+  with that service account + audience
+  (`pushConfig.oidcToken.serviceAccountEmail` / `audience`) and point it
+  straight at `https://<origin>/pubsub`. Not yet verified against a live
+  Google push delivery — test with a real subscription before relying on it.
+- **Shared-secret mode (relay):** neither OIDC var set. Requires the
+  `x-pubsub-secret` header to equal `PUBSUB_SECRET`; a query-token value is
+  rejected outright. A direct Google push subscription cannot set custom
+  headers, so this mode needs a small relay you control that adds the header.
 
-Google-side setup (when you do wire it):
+Setting only one OIDC var fails closed (503). Do not "fix" auth by putting
+any secret in the URL.
+
+Google-side setup:
 
 1. In the **same Google Cloud project that owns the OAuth client**, create a
    Pub/Sub topic, e.g. `projects/<project>/topics/gbp-notifications`.
 2. Grant `mybusiness-api-pubsub@system.gserviceaccount.com` the
    **Pub/Sub Publisher** role (`roles/pubsub.publisher`) on that topic.
-3. Create a push subscription on the topic targeting your relay, which
-   forwards the JSON envelope unchanged to `https://<origin>/pubsub` with
-   the `x-pubsub-secret` header added.
+3. Create a push subscription on the topic: either OIDC mode straight to
+   `https://<origin>/pubsub` (service account + audience as above), or
+   secret mode targeting your relay, which forwards the JSON envelope
+   unchanged to `https://<origin>/pubsub` with the `x-pubsub-secret` header.
 4. Point each Business Profile account at the topic with the
    approval-gated MCP tool `gbp_set_notifications`
    (`account: accounts/{id}`, `pubsub_topic: projects/<project>/topics/<topic>`;
@@ -268,7 +293,7 @@ version from `/health`). Rollback restores Worker code; it does **not** undo
 D1 migrations, secret changes, or Google-side settings — re-check secret
 names (§5) and the cron trigger after rolling back.
 
-**Migration reversibility:** migrations 0001–0006 are additive only (new
+**Migration reversibility:** migrations 0001–0007 are additive only (new
 tables, new indexes, columns with defaults). There are no down
 migrations, and none are needed for rollback: the old Worker ignores the new
 tables/columns, so leave the schema in place. Never drop `gbp_` tables to
@@ -303,7 +328,7 @@ not a rollback step.
 - [ ] `CHANGELOG.md` entry describes only what actually shipped; unshipped
       work stays under Unreleased/planned, not in the release notes.
 - [ ] README claims re-checked against code: tool count, endpoints, demo
-      labelling, Pub/Sub header-only auth, OAuth scopes, deploy steps.
+      labelling, Pub/Sub auth mode (OIDC vs header secret), OAuth scopes, deploy steps.
       No one-click-deploy claim unless the button path is verified end to end.
 - [ ] `wrangler.example.toml` + `.dev.vars.example` list every env name the
       code reads (grep `env\.` in `src/`) and no values.

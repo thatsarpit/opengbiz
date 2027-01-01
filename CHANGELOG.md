@@ -6,6 +6,38 @@ semantic versioning. A code release is not a deployment: upgrading a live
 Worker additionally requires the pre-deploy gate in `DEPLOY.md` (migrations
 first, secrets as Secret bindings, distinct approval token).
 
+## [2.10.0] — 2027-01-01
+
+### Security
+- Connection epoch (migration `0007_connection_epoch.sql`, run-once, apply
+  before this code): approvals and proposals are stamped with the client's
+  epoch at mint; disconnect and every (re)connect bump it in the same UPDATE,
+  and approval consume / proposal approve check it atomically — nothing
+  minted under a previous Google connection can execute after a
+  disconnect/reconnect. Pre-0007 approvals/proposals fail closed;
+  `migration_required` maps to 503, stale epoch to 409
+  `connection_epoch_stale`.
+- Pub/Sub OIDC (opt-in): setting both `PUBSUB_OIDC_AUDIENCE` and
+  `PUBSUB_OIDC_SERVICE_ACCOUNT` requires a Google-signed RS256 push token
+  (exact audience + verified service-account email, JWKS keys) on `/pubsub`
+  and the shared secret is never accepted; partial config fails closed
+  (503); neither set keeps the legacy `x-pubsub-secret` relay mode unchanged.
+  Not yet verified against a live Google push delivery.
+
+### Added
+- `gbp_posts_operator` read tool: scheduled queue + published posts merged
+  per location with filter/sort/search (36 MCP tools; unknown post state is
+  never shown as live).
+- `gbp_onboarding_status` now also returns the binding checklist
+  (connected/bound/verified/completeness/first review sync/approval token;
+  unknown is never counted as failure) plus a plain-text rendering.
+- Weekly report v2 inputs wired in the worker (posts cadence, completeness
+  baseline, sample-capped labelling; unfetched sections report unknown).
+
+### Notes
+- Per-client token scoping (`src/client-scope.mjs`) remains library-only and
+  unenforced — no scoped token issuer exists yet.
+
 ## [2.9.0] — 2027-01-01
 
 ### Security
