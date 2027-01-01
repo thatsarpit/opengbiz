@@ -14,3 +14,4 @@ Start with the [README](../README.md) for the 5-minute demo. Worked examples
 
 - [Commercial plan](commercial-plan.md) — hosted pricing, funnel, payments, launch gates.
 - [Architecture](architecture.md) — platform design, threat model, rate limiting, onboarding, launch gates.
+- [Differentiation research](research/2027-01-02-differentiation.md) — market map, wedges, positioning.
