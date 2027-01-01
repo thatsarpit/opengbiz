@@ -4,6 +4,7 @@
 - [Approval flow](approval-flow.md) — how exact-payload human approval works
 - [MCP setup](mcp-setup.md) — connecting an agent, config examples, limits
 - [Google approval](google-approval.md) — API access + OAuth verification, honestly
+- [Google verification pack](google-verification-pack.md) — copy-paste submission kit: exact consent-screen values, scope justification, demo-video script, quota, checklist
 - [OAuth 2.1 AS](oauth.md) — MCP OAuth for clients that require it (off by default)
 - [Client scoping](client-scoping.md) — per-client scoped MCP tokens
 - [Cron scheduler](cron-scheduler.md) — scheduled posts without a Cloudflare cron slot
@@ -14,4 +15,3 @@ Start with the [README](../README.md) for the 5-minute demo. Worked examples
 
 - [Commercial plan](commercial-plan.md) — hosted pricing, funnel, payments, launch gates.
 - [Architecture](architecture.md) — platform design, threat model, rate limiting, onboarding, launch gates.
-- [Differentiation research](research/2027-01-02-differentiation.md) — market map, wedges, positioning.

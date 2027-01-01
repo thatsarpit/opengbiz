@@ -6,6 +6,32 @@ semantic versioning. A code release is not a deployment: upgrading a live
 Worker additionally requires the pre-deploy gate in `DEPLOY.md` (migrations
 first, secrets as Secret bindings, distinct approval token).
 
+## [2.18.0] — 2027-01-02
+
+### Added
+- Google OAuth verification prep pack (`docs/google-verification-pack.md`):
+  exact consent-screen values, copy-paste Basic API Access use case and
+  `business.manage` scope justification, timed demo-video script, GBP quota
+  notes (0 QPM before approval, 300 QPM default after), and the ordered
+  pre-submission checklist.
+- Real public legal pages at `/privacy` and `/terms` (Google user-data
+  access/use/storage/sharing, Limited Use disclosure, disconnect/deletion,
+  honest hosted-cohort terms — no invented checkout/refund promises), plus
+  `/robots.txt`, `/sitemap.xml` and `/favicon.svg`. Legacy `/gbp` and
+  `/gbp/privacy` redirect to `/` and `/privacy` so there is one canonical
+  homepage/privacy URL. Placeholder `hello@example.com` contact removed;
+  public contact is `hello@arpitbajpai.io`.
+
+### Changed
+- Landing polish: explicit "How connecting Google works" section for users
+  and OAuth reviewers, privacy/terms/contact footer links matching the
+  consent screen, FAQ structured data matching the visible FAQ, canonical/OG
+  URLs derived from the serving origin (self-host correct), favicon,
+  scrollable comparison table, accessible star rating, reduced-motion
+  support, public caching for landing/legal pages, and honest copy (no
+  unverified competitor price range; hosted copy says the slot is
+  confirmed first, since checkout is not live).
+
 ## [2.17.0] — 2027-01-02
 
 ### Added

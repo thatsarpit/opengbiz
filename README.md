@@ -59,7 +59,7 @@ it on first use. Then open:
 
 | URL | What you get |
 |---|---|
-| `http://localhost:8787/health` | `{"ok":true,"service":"gbp-api","app":"OpenGBiz","version":"2.17.0",...}` |
+| `http://localhost:8787/health` | `{"ok":true,"service":"gbp-api","app":"OpenGBiz","version":"2.18.0",...}` |
 | `http://localhost:8787/demo` | Sample weekly report JSON (fictional café) |
 | `http://localhost:8787/dashboard` | Dashboard UI on sample data |
 | `http://localhost:8787/docs` | Built-in tool/endpoint docs page |
@@ -258,7 +258,7 @@ Details and operator rules: [SECURITY.md](SECURITY.md).
 
 | Endpoint | Auth | Purpose |
 |---|---|---|
-| `GET /`, `/health`, `/demo`, `/dashboard`, `/docs`, `/openapi.json`, `/gbp`, `/gbp/privacy` | public | Landing, health, demo data/UI, docs, Google-verification + privacy pages |
+| `GET /`, `/health`, `/demo`, `/dashboard`, `/docs`, `/openapi.json`, `/privacy`, `/terms`, `/robots.txt`, `/sitemap.xml` | public | Landing, health, demo data/UI, docs, legal pages (exact OAuth consent-screen URLs; legacy `/gbp`, `/gbp/privacy` redirect to `/`, `/privacy`) |
 | `GET /login`, `/launches` | public | Redirect to `/app` |
 | `GET /.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, `POST /oauth/register`, `GET/POST /oauth/authorize`, `POST /oauth/token`, `POST /oauth/revoke` | OAuth (off unless `OAUTH_OPERATOR_TOKEN` set) | OAuth 2.1 AS for MCP clients (docs/oauth.md) |
 | `POST /scoped-tokens`, `POST /scoped-tokens/{id}/revoke` | approval bearer | Issue/revoke per-client scoped MCP tokens |
@@ -332,7 +332,7 @@ set your secrets. The manual path below is short and is the tested shape.
 4. **Deploy and verify.**
    ```sh
    npx wrangler deploy
-   curl -s https://<your-worker>/health   # expect {"ok":true,...,"version":"2.17.0"}
+   curl -s https://<your-worker>/health   # expect {"ok":true,...,"version":"2.18.0"}
    ```
    Then open `/demo` and `/dashboard` on your Worker URL, and register
    `https://<your-worker>/mcp` with the bearer header in your MCP client.
@@ -408,7 +408,7 @@ than trusting a table here.
 
 ## Known limits
 
-Current as of v2.17.0 (2027-01-01). Verified locally with the test suite and
+Current as of v2.18.0 (2027-01-02). Verified locally with the test suite and
 direct demo endpoint/tool exercise; not yet verified against a live public
 deployment.
 

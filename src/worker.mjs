@@ -24,6 +24,7 @@ import { onboardingStatus, tokenAlerts, validateMedia } from "./onboarding.mjs";
 import { demoDashboardHtml, docsHtml, openApiJson } from "./pages.mjs";
 import { landingHtml } from "./landing.mjs";
 import { startHtml } from "./start.mjs";
+import { privacyHtml, termsHtml, robotsTxt, sitemapXml, FAVICON_SVG } from "./legal.mjs";
 import { handleDashboardRoute } from "./dashboard-api.mjs";
 import { insertProposal, getProposal, listProposals, claimProposalDecision, proposalFloodCheck, MAX_PENDING_PER_CLIENT,
   publicProposal, proposalStatus, PROPOSAL_STATUSES, getConnectionEpoch, assertProposalCurrentEpoch,
@@ -42,19 +43,6 @@ import { bearerOk, secretConfigured, timingSafeEqualStr, canonicalStringify, red
   isClientId, isAccountName, isLocationName, isAccountLocation, isReviewId, isPostName,
   isMediaName, isPubsubTopic, isPublicHttpsUrl, createRateLimiter, signState, verifyState,
   clampInt, findUnsafeUrls, connectionEpochStaleError } from "./security.mjs";
-const HOME_HTML=`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${APP_NAME}</title></head><body>
-<h1>${APP_NAME}</h1><p>${APP_NAME} helps local businesses and their agency manage Google Business Profiles:
-read and reply to reviews with human approval, publish posts, update profile information, and view performance reports.</p>
-<p>Businesses connect their Google account with explicit consent. No review is faked, gated or suppressed.
-Every reply, post and profile edit is approved by a person before it goes live.</p>
-<p><a href="/gbp/privacy">Privacy policy</a> · <a href="/docs">Docs</a> · <a href="/dashboard">Demo dashboard</a> · Contact: <a href="mailto:hello@example.com">hello@example.com</a></p><p>Not affiliated with Google.</p></body></html>`;
-const PRIVACY_HTML=`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Privacy Policy — ${APP_NAME}</title></head><body>
-<h1>Privacy Policy</h1><p>${APP_NAME} accesses Google Business Profile data only with the account holder's OAuth consent,
-using the business.manage scope, to read reviews, posts, media and performance, and — only after human approval —
-post replies, posts and profile updates.</p>
-<p>Refresh tokens are stored encrypted (AES-GCM) and used only for the connected business. Data is not sold or shared
-with third parties. Access can be revoked anytime from Google Account permissions or by contacting hello@example.com,
-after which stored tokens are deleted.</p><p><a href="/gbp">Home</a></p></body></html>`;
 
 // Google writes: approval-gated (separate APPROVAL_BEARER_TOKEN creates approvals).
 // Internal config/queue-cancel: MCP bearer + audit only.
@@ -191,7 +179,8 @@ const json = (o, s = 200, extraHeaders = {}) => new Response(JSON.stringify(o),
   { status: s, headers: { "content-type": "application/json", ...SEC_HEADERS, ...extraHeaders } });
 // CSP: no external resources anywhere. Only the dashboard (first-party inline
 // UI script, all interpolated data escaped) may run inline script.
-const html = (s, { script = false } = {}) => new Response(s, { headers: { "content-type": "text/html;charset=utf-8", ...SEC_HEADERS,
+const html = (s, { script = false, cache = false } = {}) => new Response(s, { headers: { "content-type": "text/html;charset=utf-8", ...SEC_HEADERS,
+  ...(cache ? { "cache-control": "public, max-age=300, stale-while-revalidate=3600" } : {}),
   "content-security-policy": `default-src 'none'; style-src 'unsafe-inline';${script ? " script-src 'unsafe-inline';" : ""} img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'` } });
 const text = (s, status = 200) => new Response(s,
   { status, headers: { "content-type": "text/plain;charset=utf-8", ...SEC_HEADERS } });
@@ -1019,7 +1008,7 @@ export default {
   try {
     const url = new URL(req.url);
     const path = url.pathname;
-    const getOnly = ["/", "/start", "/pricing", "/login", "/launches", "/connect", "/oauth/callback", "/demo", "/dashboard", "/app", "/docs", "/openapi.json", "/health", "/gbp", "/gbp/privacy"];
+    const getOnly = ["/", "/start", "/pricing", "/login", "/launches", "/connect", "/oauth/callback", "/demo", "/dashboard", "/app", "/docs", "/openapi.json", "/health", "/gbp", "/gbp/privacy", "/privacy", "/terms", "/robots.txt", "/sitemap.xml", "/favicon.svg"];
     const postOnly = ["/pubsub", "/approvals", "/connect-link", "/client-bindings", "/scoped-tokens", CRON_PATH];
     const proposalAction = path.match(/^\/proposals\/([A-Za-z0-9-]{1,64})\/(approve|reject)$/);
     const disconnectPath = path.match(/^\/clients\/([a-z0-9][a-z0-9-]{0,63})\/disconnect$/);
@@ -1326,7 +1315,7 @@ export default {
         completeness: locationCompleteness(await c.getLocation().catch(() => null) || {},
           { photosCount: Array.isArray(demoMedia) ? demoMedia.length : null }) });
       return json({ demo: true, note: "Sample data. No Google account needed. Try MCP tools with client_id=demo, or open /dashboard.", report }); }
-    if (path === "/") return html(landingHtml(), { script: true });
+    if (path === "/") return html(landingHtml(canonicalOrigin(env, url)), { script: true, cache: true });
     if (path === "/start") return html(startHtml(url.searchParams.get("plan") || "solo"), { script: true });
     if (path === "/pricing") return new Response(null, { status: 302, headers: { location: "/#pricing", ...SEC_HEADERS } });
     if (path === "/login" || path === "/launches")
@@ -1339,8 +1328,19 @@ export default {
       return json({ ok: true, service: "gbp-api", app: APP_NAME, version: VERSION, oauth_configured: oauthConfigured(env),
         cron_configured: cronTokenConfigured(env), last_cron_run_at: lastCron, cron_stale: cronStale(lastCron),
         time: new Date().toISOString() }); }
+    // Canonical legal pages (exact OAuth consent-screen URLs). Legacy
+    // /gbp + /gbp/privacy redirect so there is one homepage/privacy URL.
+    if (path === "/privacy") return html(privacyHtml(canonicalOrigin(env, url)), { cache: true });
+    if (path === "/terms") return html(termsHtml(canonicalOrigin(env, url)), { cache: true });
     if (path === "/gbp" || path === "/gbp/privacy")
-      return html(path.endsWith("privacy") ? PRIVACY_HTML : HOME_HTML);
+      return new Response(null, { status: 302, headers: { location: path.endsWith("privacy") ? "/privacy" : "/", ...SEC_HEADERS } });
+    if (path === "/robots.txt" || path === "/sitemap.xml" || path === "/favicon.svg") {
+      const origin = canonicalOrigin(env, url);
+      const body = path === "/robots.txt" ? robotsTxt(origin) : path === "/sitemap.xml" ? sitemapXml(origin) : FAVICON_SVG;
+      const type = path === "/robots.txt" ? "text/plain;charset=utf-8" : path === "/sitemap.xml" ? "application/xml;charset=utf-8" : "image/svg+xml";
+      return new Response(body, { headers: { "content-type": type, ...SEC_HEADERS,
+        "cache-control": "public, max-age=3600" } });
+    }
     if (path === "/approvals") {
       const gate = rateGate(limiters.approvals, req) || authGate(req, env, "approval");
       if (gate) return gate;
@@ -1575,7 +1575,7 @@ export default {
     const gate = authGate(req, env, "mcp");
     if (gate) return gate;
     return json({ service: "gbp-api", app: APP_NAME, version: VERSION,
-      endpoints: ["/", "/start", "/pricing", "/login", "/health", "/demo", "/dashboard", "/docs", "/openapi.json", "/gbp", "/gbp/privacy", "/connect", "/oauth/callback", "/mcp", "/approvals", "/connect-link", "/client-bindings", "/proposals", "/proposals/{id}/approve", "/proposals/{id}/reject", "/clients/{id}/disconnect", "/pubsub", "/scoped-tokens", "/internal/cron/run-scheduled", "/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-authorization-server", "/oauth/register", "/oauth/authorize", "/oauth/token", "/oauth/revoke"] });
+      endpoints: ["/", "/start", "/pricing", "/login", "/health", "/demo", "/dashboard", "/docs", "/openapi.json", "/privacy", "/terms", "/robots.txt", "/sitemap.xml", "/connect", "/oauth/callback", "/mcp", "/approvals", "/connect-link", "/client-bindings", "/proposals", "/proposals/{id}/approve", "/proposals/{id}/reject", "/clients/{id}/disconnect", "/pubsub", "/scoped-tokens", "/internal/cron/run-scheduled", "/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-authorization-server", "/oauth/register", "/oauth/authorize", "/oauth/token", "/oauth/revoke"] });
   } catch (e) {
     if (e.code === "payload_too_large" || e.code === "invalid_json")
       return json({ error: { code: e.code, message: e.message, retryable: false } }, e.code === "payload_too_large" ? 413 : 400);

@@ -38,9 +38,14 @@ clients.
 
 For production: publish the app and pass Google verification (homepage,
 privacy policy, scope justification, demo video) for the sensitive
-`business.manage` scope. The Worker serves a landing page at `/gbp` and a
-privacy page at `/gbp/privacy` to help with this. After verification, set
-`GOOGLE_APP_STATUS=production` and reconnect each client once.
+`business.manage` scope. The Worker serves the homepage at `/`, the privacy
+policy at `/privacy` and terms at `/terms` — the exact URLs to put on the
+consent screen (legacy `/gbp` and `/gbp/privacy` redirect there). The full
+copy-paste submission kit — exact field values, scope justification,
+demo-video script, quota notes and the step-by-step checklist — is
+[google-verification-pack.md](google-verification-pack.md). After
+verification, set `GOOGLE_APP_STATUS=production` and reconnect each client
+once.
 
 ## Connecting clients
 

@@ -3,7 +3,8 @@
 // no CDN, no external assets, CSP stays first-party, reduced-motion respected,
 // and every word is readable with JS off. Hosted checkout is not live yet:
 // funnel is /start + WhatsApp until payments/Google verification clear.
-import { APP_NAME, VERSION, PLANS, waLink } from "./config.mjs";
+import { APP_NAME, VERSION, PLANS, SUPPORT_EMAIL, waLink } from "./config.mjs";
+import { siteOrigin } from "./legal.mjs";
 const WA = waLink("Hi, I want OpenGBiz for my Google Business Profile. Business: __ City/country: __ Locations: __");
 const WA_AGENCY = waLink("Hi, I manage Google profiles for clients and want OpenGBiz Agency. Clients/locations: __");
 const GH = "https://github.com/thatsarpit/opengbiz";
@@ -18,22 +19,31 @@ const planCard = (p, f) => `<article class="plan reveal${f ? " featured" : ""}">
 <li>Google posts, profile audit, weekly report</li><li>Dashboard + agent (MCP) access</li></ul>
 <a class="btn ${f ? "primary" : ""} magnetic" href="/start?plan=${p.id}">Start with ${p.name}</a></article>`;
 
-export function landingHtml() {
+export function landingHtml(origin) {
+  const base = siteOrigin(origin);
   const schema = { "@context": "https://schema.org", "@type": "SoftwareApplication", name: APP_NAME,
     applicationCategory: "BusinessApplication", operatingSystem: "Web", softwareVersion: VERSION,
     description: "Approval-first Google Business Profile management. Open source, hosted or self-hosted.",
     offers: [{ "@type": "Offer", name: "Self-host", price: "0", priceCurrency: "USD" },
       ...PLANS.map(p => ({ "@type": "Offer", name: p.name, price: String(p.usd), priceCurrency: "USD" }))] };
+  const faq = { "@context": "https://schema.org", "@type": "FAQPage", mainEntity: [
+    ["Will AI reply to my customers without me?", "No. Drafts only. Every reply, post and edit needs human approval for the exact text; approvals are single-use and expire in 15 minutes."],
+    ["What does hosted cost for my business?", "From $12/month for one location billed annually (₹499/month in India), $29 up to 5 locations, $79 up to 25. Exact total confirmed before payment."],
+    ["Can it get me more reviews or remove bad ones?", "No. We do not send review requests, buy reviews, gate unhappy customers or suppress anything."],
+  ].map(([q, a]) => ({ "@type": "Question", name: q, acceptedAnswer: { "@type": "Answer", text: a } })) };
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${APP_NAME} — Google reviews answered, with your approval. $0 self-host, hosted from $12/month.</title>
 <meta name="description" content="Open-source Google Business Profile management. AI drafts every review reply, a human approves every word. Self-host free forever, or hosted from $12/month.">
-<link rel="canonical" href="https://opengbiz.arpitbajpai.io/">
+<link rel="canonical" href="${base}/">
+<meta name="robots" content="index,follow">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <meta property="og:title" content="${APP_NAME} — Your Google reviews, answered. Nothing posts without your approval.">
 <meta property="og:description" content="$0 to self-host, open source. Hosted from $12/month. Review replies, posts, profile health, weekly reports — approval-first.">
-<meta property="og:type" content="website"><meta property="og:url" content="https://opengbiz.arpitbajpai.io/">
+<meta property="og:type" content="website"><meta property="og:url" content="${base}/"><meta property="og:site_name" content="${APP_NAME}">
 <meta name="twitter:card" content="summary"><meta name="theme-color" content="#070908">
 <script type="application/ld+json">${JSON.stringify(schema)}</script>
+<script type="application/ld+json">${JSON.stringify(faq)}</script>
 <style>
 :root{color-scheme:light dark;--bg:#f6f7f4;--bg2:#eef1ec;--fg:#0a0f0d;--muted:#4d5a52;--card:#fff;--border:#dde3dc;--ink:#0a0f0d;--ink-fg:#f6f7f4;--accent:#0c6b3f;--accent2:#2fbf71;--accent-bg:#e9f7ee;--amber:#d97706;--wa:#128c4a;--shadow:0 24px 60px -24px rgba(10,40,24,.28);--spring:cubic-bezier(.22,1.25,.36,1);--ease:cubic-bezier(.22,1,.36,1)}
 @media(prefers-color-scheme:dark){:root{--bg:#070908;--bg2:#0c100d;--fg:#f2f5f1;--muted:#a7b3aa;--card:#101410;--border:#232b24;--ink:#f2f5f1;--ink-fg:#070908;--accent:#3dd68c;--accent-bg:#0a2417;--shadow:0 24px 60px -24px rgba(0,0,0,.7)}}
@@ -132,7 +142,7 @@ section{padding:64px 0 6px}section>h2{font-size:clamp(28px,4.2vw,42px);letter-sp
 table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--border);font-size:15px;border-radius:14px;overflow:hidden}
 th,td{padding:14px 16px;border-bottom:1px solid var(--border);text-align:left;vertical-align:top}th{background:var(--bg2)}
 details{background:var(--card);border:1px solid var(--border);border-radius:13px;padding:16px 20px;margin-bottom:10px}
-summary{font-weight:660;cursor:pointer}details p{color:var(--muted);margin:10px 0 2px}
+summary{font-weight:660;cursor:pointer;min-height:44px;display:flex;align-items:center}.table-wrap{overflow-x:auto}.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}details p{color:var(--muted);margin:10px 0 2px}
 .final{text-align:center;padding:76px 0 34px}.final h2{margin-inline:auto;font-size:clamp(30px,4.6vw,46px);letter-spacing:-.036em;line-height:1.05;max-width:760px}
 footer{border-top:1px solid var(--border);margin-top:52px;padding:28px 0 100px;color:var(--muted);font-size:14px}
 .foot{display:flex;gap:16px;flex-wrap:wrap;justify-content:space-between}footer a{color:var(--muted)}
@@ -152,22 +162,22 @@ th,td{padding:11px 10px;font-size:13.5px}.flow{grid-template-columns:1fr}
 <a class="skip" href="#main">Skip to content</a>
 <header id="hdr"><div class="wrap bar"><a class="logo" href="/">${MARK}${APP_NAME}</a>
 <nav aria-label="Primary"><a href="#product">Product</a><a href="#how">How it works</a><a href="#pricing">Pricing</a><a href="#agents">Agents</a><a href="/docs">Docs</a><a href="${GH}">GitHub</a><a class="btn wa" href="${WA}">WhatsApp us</a></nav></div></header>
-<main id="main" class="wrap">
+<main id="main" class="wrap" tabindex="-1">
 <div class="hero">
 <span class="badge hero-in"><span class="pulse" aria-hidden="true"></span>Open source (MIT) · Approval-first · $0 self-host</span>
 <h1 class="hero-in" style="animation-delay:.08s">Google reviews, answered.<br><span class="zero">$0</span> to run it yourself.<br><span class="u">Nothing posts</span> without you.</h1>
-<p class="sub hero-in" style="animation-delay:.16s">${APP_NAME} drafts every review reply in your voice, schedules your Google posts, flags profile gaps and reports weekly. <b>Self-host free forever</b> on Cloudflare, or let us run it <b>from $12/month</b> — not the $95–$399 reputation suites charge.</p>
-<div class="cta hero-in" style="animation-delay:.24s"><a class="btn primary magnetic" href="/start">Sign up and start</a><a class="btn wa magnetic" href="${WA}">Chat on WhatsApp</a><a class="btn ghost magnetic" href="/dashboard">Live demo</a></div>
+<p class="sub hero-in" style="animation-delay:.16s">${APP_NAME} drafts every review reply in your voice, schedules your Google posts, flags profile gaps and reports weekly. <b>Self-host free forever</b> on Cloudflare, or let us run it <b>from $12/month</b> — without a reputation-suite contract or a sales call to learn the price.</p>
+<div class="cta hero-in" style="animation-delay:.24s"><a class="btn primary magnetic" href="/start">Start — slot confirmed first</a><a class="btn wa magnetic" href="${WA}">Chat on WhatsApp</a><a class="btn ghost magnetic" href="/dashboard">Live demo</a></div>
 <p class="micro hero-in" style="animation-delay:.3s">No card to look around · Demo uses sample data · Published pricing, no sales call · Not affiliated with Google</p>
 <div class="duo hero-in" style="animation-delay:.38s">
 <a href="${GH}"><span class="big">$0<span> forever</span></span><b>Self-host, open source</b><p>Full MIT code on your Cloudflare account. Every feature. You bring Google API approval and updates — docs walk you through it.</p><span class="go">Get it on GitHub →</span></a>
-<a href="/start"><span class="big">$12<span>/month</span></span><b>Hosted, we run it</b><p>Sign up, one Google Allow click, approve drafts. Updates, backups and support handled. India ₹499/month.</p><span class="go">Start hosted →</span></a>
+<a href="/start"><span class="big">$12<span>/month</span></span><b>Hosted, we run it</b><p>We confirm your slot first, then one Google Allow click and you approve drafts. Updates and support handled. India ₹499/month.</p><span class="go">Start hosted →</span></a>
 </div>
 <div class="stage hero-in" style="animation-delay:.46s"><div class="preview" id="preview" role="group" aria-label="Interactive demo of the approval queue on sample data">
 <div class="preview-bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span>opengbiz dashboard · interactive demo · sample data</span><span class="live">● APPROVAL QUEUE</span></div>
 <div class="preview-body"><div class="side"><b>Demo Café</b><span>Overview</span><span>Reviews</span><span class="on">Approvals <span class="count" id="qcount">3</span></span><span>Posts</span><span>Weekly report</span></div>
 <div class="main"><div class="kpis"><div class="kpi"><b data-count="4.6" data-dec="1">4.6</b><span>Average rating</span></div><div class="kpi"><b data-count="128">128</b><span>Reviews</span></div><div class="kpi"><b id="kpi-wait">3</b><span>Waiting approval</span></div></div>
-<div class="review"><span class="stars" id="dstars" aria-hidden="true">★★★★★</span> <b id="dname">Priya</b>
+<div class="review"><span class="stars" id="dstars" aria-hidden="true">★★★★★</span><span class="sr-only">5 out of 5 stars</span> <b id="dname">Priya</b>
 <p id="dtext">“Best cold coffee in the area. Staff remembered my order.”</p>
 <div class="draft"><b>Draft reply — needs your approval</b><p><span id="ddraft">Thank you, Priya. Glad the cold coffee hit the spot — we will keep your order ready next time.</span><span class="caret" id="dcaret" aria-hidden="true"></span></p></div>
 <div class="actions"><button class="chip approve" id="dapprove" type="button">Approve &amp; post</button><button class="chip" id="dedit" type="button">Edit</button><button class="chip" id="dskip" type="button">Skip</button><span class="status" id="dstatus" role="status">Demo only — nothing real posts.</span></div>
@@ -232,7 +242,7 @@ https://opengbiz.arpitbajpai.io/mcp
 
 <section id="compare"><p class="eyebrow reveal">Honest comparison</p><h2 class="reveal">Not a cheaper clone of the big suites.</h2>
 <p class="lede reveal">We do the Google-profile job and skip the rest. If you need the rest, buy them — honest split below.</p>
-<div class="reveal"><table><thead><tr><th scope="col"></th><th scope="col">${APP_NAME}</th><th scope="col">Big reputation suites</th><th scope="col">Review-request tools</th></tr></thead><tbody>
+<div class="reveal table-wrap" tabindex="0" role="region" aria-label="Comparison table, scrollable"><table><thead><tr><th scope="col"></th><th scope="col">${APP_NAME}</th><th scope="col">Big reputation suites</th><th scope="col">Review-request tools</th></tr></thead><tbody>
 <tr><th scope="row">Price</th><td>$0 self-host, hosted from $12/month, published</td><td>Often behind a sales call; reported $299–$449/location</td><td>From about $95/month</td></tr>
 <tr><th scope="row">AI reply drafts</th><td>Yes, every plan</td><td>Yes</td><td>Often paid tier only</td></tr>
 <tr><th scope="row">Human approval before posting</th><td><b>Always, enforced in code</b></td><td>Optional setting</td><td>Optional setting</td></tr>
@@ -251,6 +261,9 @@ https://opengbiz.arpitbajpai.io/mcp
 <div class="card reveal"><h3>Google approval is real</h3><p>Google gates API access for every tool. Hosted cohorts open as verification completes; self-hosters apply for their own project.</p></div>
 </div></section>
 
+<section id="google-access"><p class="eyebrow reveal">Google access</p><h2 class="reveal">How connecting Google works.</h2>
+<p class="lede reveal">You connect with Google's own consent screen — we never see your Google password. ${APP_NAME} asks for one permission, to manage the Business Profiles your account owns or manages, and only for locations you select. It reads reviews, posts, profile details and performance to prepare drafts and reports; a person approves the exact text before anything is posted, edited or deleted. Disconnect anytime from your Google Account permissions or in the product — the stored token is deleted. Full detail in the <a href="/privacy">privacy policy</a>.</p>
+</section>
 <section id="faq"><p class="eyebrow reveal">FAQ</p><h2 class="reveal">Questions, answered straight.</h2>
 <details class="reveal"><summary>Will AI reply to my customers without me?</summary><p>No. Drafts only. Every reply, post and edit needs human approval for the exact text; approvals are single-use and expire in 15 minutes.</p></details>
 <details class="reveal"><summary>Is self-hosting really $0?</summary><p>The code is MIT and runs on Cloudflare's free tier for typical volumes. You handle Google API approval, your own keys and updates. Hosted exists for people who would rather not.</p></details>
@@ -264,10 +277,10 @@ https://opengbiz.arpitbajpai.io/mcp
 
 <div class="final reveal"><h2>Answer the next review like you mean it.</h2>
 <p class="sub">Self-host free, or sign up hosted from $12. Either way, nothing posts without your approval.</p>
-<div class="cta"><a class="btn primary magnetic" href="/start">Sign up and start</a><a class="btn wa magnetic" href="${WA}">Chat on WhatsApp</a><a class="btn ghost magnetic" href="${GH}">Self-host $0</a></div></div>
+<div class="cta"><a class="btn primary magnetic" href="/start">Start — slot confirmed first</a><a class="btn wa magnetic" href="${WA}">Chat on WhatsApp</a><a class="btn ghost magnetic" href="${GH}">Self-host $0</a></div></div>
 </main>
 <footer><div class="wrap foot"><span>${APP_NAME} v${VERSION} · Open-source Google Business Profile management. Not affiliated with Google or WhatsApp.</span>
-<span><a href="/start">Start</a> · <a href="/dashboard">Demo</a> · <a href="/app">Sign in</a> · <a href="/docs">Docs</a> · <a href="/gbp/privacy">Privacy</a> · <a href="${GH}">GitHub</a></span></div></footer>
+<span><a href="/start">Start</a> · <a href="/dashboard">Demo</a> · <a href="/app">Sign in</a> · <a href="/docs">Docs</a> · <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="mailto:${SUPPORT_EMAIL}">${SUPPORT_EMAIL}</a> · <a href="${GH}">GitHub</a></span></div></footer>
 <a class="btn wa sticky-wa" href="${WA}">Chat on WhatsApp — $0 self-host, hosted $12</a>
 <script>
 document.documentElement.classList.add("js");

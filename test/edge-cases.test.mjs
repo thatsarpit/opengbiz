@@ -270,7 +270,7 @@ test("auth: unset/short bearer secret fails closed (503), tokens are not interch
 });
 test("auth: public pages open, authed unknown path lists endpoints", async () => {
   const e = env();
-  for (const path of ["/health", "/demo", "/dashboard", "/docs", "/openapi.json", "/gbp", "/gbp/privacy"]) {
+  for (const path of ["/health", "/demo", "/dashboard", "/docs", "/openapi.json", "/privacy", "/terms", "/robots.txt", "/sitemap.xml"]) {
     const r = await worker.fetch(new Request(`https://x${path}`), e);
     assert.equal(r.status, 200, path);
   }
