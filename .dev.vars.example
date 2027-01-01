@@ -1,0 +1,15 @@
+# Copy to .dev.vars for local dev only. Never commit real values.
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
+# Agent/MCP bearer (given to the calling agent):
+MCP_BEARER_TOKEN=
+# Human approval bearer: creates approvals + connect links. MUST differ from
+# MCP_BEARER_TOKEN and must never be given to the calling agent, otherwise the
+# agent can approve its own writes. Approvals fail closed until this is set.
+APPROVAL_BEARER_TOKEN=
+# base64 of exactly 32 random bytes:
+TOKEN_ENCRYPTION_KEY=
+# Optional; /pubsub stays disabled (503) until set. Configure the Pub/Sub push
+# endpoint with ?token=<this value> or an x-pubsub-secret header.
+PUBSUB_SECRET=
+GOOGLE_APP_STATUS=testing
