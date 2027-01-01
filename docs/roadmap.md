@@ -1,6 +1,6 @@
 # Roadmap & feature status
 
-Honest status as of v2.10.0. Done = in code with tests; blocked = Google
+Honest status as of v2.13.0. Done = in code with tests; blocked = Google
 API/quota or permission, not effort.
 
 | Area | Status |
@@ -12,17 +12,21 @@ API/quota or permission, not effort.
 | Approval queue: proposals store, approve/reject, audit trail | Done (v2.9.0, migration 0006) |
 | Posts create/schedule/list, media | Done (approval-gated writes) |
 | Performance/keywords normalised + charts/sparklines | Done |
-| Weekly report (MCP/dashboard text; no email/WhatsApp sender in core) | Done |
-| Notifications/PubSub event storage + dedupe | Done; OIDC verification opt-in (v2.10.0, live delivery unverified); alerts pending |
-| Connection epoch: disconnect/reconnect invalidates approvals/proposals | Done (v2.10.0, migration 0007) |
+| Weekly report + PII-stripped snapshots with same-epoch deltas | Done (v2.12.0) |
+| Notifications/PubSub event storage + composite dedupe | Done; OIDC verification opt-in (v2.10.0, live delivery unverified); alerts pending |
+| Connection epoch: disconnect/reconnect invalidates approvals/proposals/scheduled posts | Done (v2.10.0–v2.12.0) |
 | Posts operator view, onboarding binding checklist, weekly report v2 | Done (v2.10.0) |
-| Health/status, settings/token status (values never exposed) | Done |
+| MCP Streamable-HTTP conformance (ping/notifications/negotiation) | Done (v2.11.0); GET/SSE stream + verified client matrix pending |
+| Per-client scoped MCP tokens, enforced per tool call | Done (v2.12.0, migration 0009) |
+| OAuth 2.1 authorization server for MCP (off by default) | Done (v2.12.0, migration 0008); grants are all-tenant — per-client grant scoping planned |
+| External cron trigger (no Cloudflare cron slot needed) | Done (v2.13.0) |
+| Health/status incl. cron staleness, settings/token status (values never exposed) | Done |
 | Command palette, toasts, sortable tables, badges, empty states | Done (v2.9.0) |
+| Dashboard screenshot | Done — real demo-UI capture in `assets/` (desktop, sample data labelled) |
 | Q&A | Blocked: no Q&A tool/API quota in current Google access — not faked |
 | CI workflow on main | Blocked: GitHub App lacks workflows permission; badge removed until it runs |
-| Dashboard screenshot PNG | Done — real demo-UI captures in `assets/` (desktop, dark, mobile), sample data labelled |
-| Per-client MCP scoping, per-approver identity | Planned (scope library exists, not wired/enforced) |
-| Full MCP transport (ping/notifications/SSE) + verified client matrix | Planned |
+| Per-approver identity | Planned (approval is one human-held bearer today) |
+| New-review alerts | Planned (events stored; no sender in core) |
 
 Not planned: fake/gated reviews, WhatsApp report sending, per-location
 pricing in core.

@@ -16,7 +16,7 @@ account may have no slot for OpenGBiz. Options, ranked (all free):
    same cron body. Self-contained, but adds a DO binding + migration to
    the self-host story and needs a bootstrap/watchdog so a broken alarm
    chain cannot silently stop publishing.
-3. **External scheduler → authenticated endpoint** (design below):
+3. **External scheduler → authenticated endpoint** (implemented, below):
    cron-job.org (1-min minimum, custom headers, failure alerts) or GitHub
    Actions `schedule` on the public repo (5-min floor, runs can be delayed
    or dropped; use off-peak minutes like `7,22,37,52`). The atomic
@@ -24,7 +24,7 @@ account may have no slot for OpenGBiz. Options, ranked (all free):
    triggers can run together. UptimeRobot Free is **not** suitable: no
    custom headers, so auth would need a secret in the URL.
 
-## External-trigger endpoint (design, not yet implemented)
+## External-trigger endpoint (implemented in v2.13.0)
 
 - `POST /internal/cron/run-scheduled` — POST-only, no caller parameters:
   it can only publish already-approved posts whose `publish_at` is due,
@@ -41,5 +41,14 @@ account may have no slot for OpenGBiz. Options, ranked (all free):
 - Remove `[triggers]` from the real `wrangler.toml` only after the
   external path is proven by a live run.
 
-Until one of these is wired, scheduled posts queue safely and publish on
+Setup: `npx wrangler secret put CRON_BEARER_TOKEN` (32+ random chars,
+distinct from every other token), then point the external scheduler at
+`POST https://<your-worker>/internal/cron/run-scheduled` every 15 minutes
+with header `Authorization: Bearer <CRON_BEARER_TOKEN>` and no body.
+Verify with `GET /health`: `cron_configured: true`, `last_cron_run_at`
+advancing, `cron_stale: false`. Overlapping triggers are safe (atomic
+claim); running both the Cloudflare cron and an external trigger together
+is also safe.
+
+Until a trigger is wired, scheduled posts queue safely and publish on
 the next cron run — nothing is lost, publishing is just delayed.

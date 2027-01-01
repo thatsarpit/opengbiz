@@ -4,6 +4,10 @@
 - [Approval flow](approval-flow.md) — how exact-payload human approval works
 - [MCP setup](mcp-setup.md) — connecting an agent, config examples, limits
 - [Google approval](google-approval.md) — API access + OAuth verification, honestly
+- [OAuth 2.1 AS](oauth.md) — MCP OAuth for clients that require it (off by default)
+- [Client scoping](client-scoping.md) — per-client scoped MCP tokens
+- [Cron scheduler](cron-scheduler.md) — scheduled posts without a Cloudflare cron slot
+- [Roadmap](roadmap.md) — honest feature status
 
 Start with the [README](../README.md) for the 5-minute demo. Worked examples
 (curl + MCP config) live in [`examples/`](../examples/).

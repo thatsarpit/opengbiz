@@ -8,6 +8,8 @@
 //   when either OIDC var is set the shared secret is never accepted),
 //   DASHBOARD_BEARER_TOKEN (human viewer login for the
 //   read-only live dashboard at /app; MUST differ from MCP + approval tokens).
+//   CRON_BEARER_TOKEN (optional, >=32 chars, distinct from every other token;
+//   enables POST /internal/cron/run-scheduled for external schedulers).
 //   Bindings: DB (D1). Cron publishes approved scheduled posts.
 import { makeClient, refreshAccessToken, summarizeReviews, compactReview, replyGuardrails, SCOPE,
   PERFORMANCE_METRICS, normalizePerformance, normalizeKeywords } from "./gbp.mjs";
@@ -33,6 +35,7 @@ import { handleOAuthRoute, resolveMcpPrincipal, requiredScopeForTool,
 import { resolveScopedPrincipal, assertPrincipalClient, filterScopedClients,
   issueScopedToken } from "./scoped-tokens.mjs";
 import { snapshotFromReport, saveSnapshot, previousSnapshot, listSnapshots } from "./report-snapshots.mjs";
+import { CRON_PATH, cronTokenConfigured, cronCounts, lastCronRunAt, cronStale } from "./cron.mjs";
 import { filterReviews, ratingTrend, REVIEW_FILTERS, REVIEW_SORTS } from "./insights.mjs";
 import { bearerOk, secretConfigured, timingSafeEqualStr, canonicalStringify, redactSecrets,
   isClientId, isAccountName, isLocationName, isAccountLocation, isReviewId, isPostName,
@@ -180,7 +183,9 @@ async function dec(env, clientId, stored) {
 }
 
 const SEC_HEADERS = { "x-content-type-options": "nosniff", "referrer-policy": "no-referrer",
-  "cache-control": "no-store", "x-frame-options": "DENY" };
+  "cache-control": "no-store", "x-frame-options": "DENY",
+  "strict-transport-security": "max-age=31536000; includeSubDomains",
+  "permissions-policy": "camera=(), microphone=(), geolocation=()" };
 const json = (o, s = 200, extraHeaders = {}) => new Response(JSON.stringify(o),
   { status: s, headers: { "content-type": "application/json", ...SEC_HEADERS, ...extraHeaders } });
 // CSP: no external resources anywhere. Only the dashboard (first-party inline
@@ -975,38 +980,45 @@ async function revokeGoogleToken(token) { // best-effort: never store/keep a rej
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ token }), signal: AbortSignal.timeout(10000) }); } catch {} }
 
+async function runCronJobs(env, source) { // shared by scheduled() + external trigger: cannot drift
+  const result = await runScheduler(env, { clientFor, audit,
+    checkBinding: (clientId, al) => enforceClientBinding(env, clientId, [al]),
+    checkEpoch: async clientId => {
+      const cur = await getConnectionEpoch(env, clientId).catch(() => null);
+      return cur && !cur.revoked ? cur.epoch : null;
+    } });
+  const dayAgo = new Date(Date.now() - 864e5).toISOString();
+  for (const sql of [
+    "DELETE FROM gbp_approvals WHERE expires_at<?",
+    "DELETE FROM gbp_connect_nonces WHERE expires_at<?",
+    "DELETE FROM gbp_events WHERE created_at<datetime('now','-90 days')",
+    "DELETE FROM gbp_audit_log WHERE created_at<datetime('now','-90 days') AND tool!='cron_run'",
+    "DELETE FROM gbp_audit_log WHERE tool='cron_run' AND created_at<datetime('now','-90 days') AND id NOT IN (SELECT MAX(id) FROM gbp_audit_log WHERE tool='cron_run')",
+    "DELETE FROM gbp_proposals WHERE status!='pending' AND decided_at<datetime('now','-90 days')",
+    "DELETE FROM gbp_proposals WHERE status='pending' AND expires_at<datetime('now','-90 days')",
+    "DELETE FROM gbp_oauth_pending_auth WHERE expires_at<datetime('now','-1 day')",
+    "DELETE FROM gbp_oauth_codes WHERE expires_at<datetime('now','-1 day')",
+    "DELETE FROM gbp_oauth_access_tokens WHERE expires_at<datetime('now','-1 day')",
+    "DELETE FROM gbp_oauth_clients WHERE source='dcr' AND expires_at IS NOT NULL AND expires_at<datetime('now') AND client_id NOT IN (SELECT client_id FROM gbp_oauth_grants)",
+    "DELETE FROM gbp_scoped_tokens WHERE expires_at<datetime('now','-30 days')",
+    "DELETE FROM gbp_report_snapshots WHERE captured_at<datetime('now','-730 days')",
+  ]) { try { const st = env.DB.prepare(sql);
+    await (sql.includes("?") ? st.bind(dayAgo) : st).run(); } catch {} }
+  const counts = cronCounts(result);
+  await audit(env, null, "cron_run",
+    `source=${source} checked=${counts.checked} published=${counts.published} requeued=${counts.requeued} failed=${counts.failed}`);
+  return counts;
+}
+
 export default {
   async scheduled(event, env, ctx) { // cron: publish due approved scheduled posts + housekeeping
-    ctx.waitUntil((async () => {
-      await runScheduler(env, { clientFor, audit,
-        checkBinding: (clientId, al) => enforceClientBinding(env, clientId, [al]),
-        checkEpoch: async clientId => {
-          const cur = await getConnectionEpoch(env, clientId).catch(() => null);
-          return cur && !cur.revoked ? cur.epoch : null;
-        } });
-      const dayAgo = new Date(Date.now() - 864e5).toISOString();
-      for (const sql of [
-        "DELETE FROM gbp_approvals WHERE expires_at<?",
-        "DELETE FROM gbp_connect_nonces WHERE expires_at<?",
-        "DELETE FROM gbp_events WHERE created_at<datetime('now','-90 days')",
-        "DELETE FROM gbp_audit_log WHERE created_at<datetime('now','-90 days')",
-        "DELETE FROM gbp_proposals WHERE status!='pending' AND decided_at<datetime('now','-90 days')",
-        "DELETE FROM gbp_proposals WHERE status='pending' AND expires_at<datetime('now','-90 days')",
-        "DELETE FROM gbp_oauth_pending_auth WHERE expires_at<datetime('now','-1 day')",
-        "DELETE FROM gbp_oauth_codes WHERE expires_at<datetime('now','-1 day')",
-        "DELETE FROM gbp_oauth_access_tokens WHERE expires_at<datetime('now','-1 day')",
-        "DELETE FROM gbp_oauth_clients WHERE source='dcr' AND expires_at IS NOT NULL AND expires_at<datetime('now') AND client_id NOT IN (SELECT client_id FROM gbp_oauth_grants)",
-        "DELETE FROM gbp_scoped_tokens WHERE expires_at<datetime('now','-30 days')",
-        "DELETE FROM gbp_report_snapshots WHERE captured_at<datetime('now','-730 days')",
-      ]) { try { const st = env.DB.prepare(sql);
-        await (sql.includes("?") ? st.bind(dayAgo) : st).run(); } catch {} }
-    })()); },
+    ctx.waitUntil(runCronJobs(env, "scheduled")); },
   async fetch(req, env) {
   try {
     const url = new URL(req.url);
     const path = url.pathname;
     const getOnly = ["/", "/login", "/launches", "/connect", "/oauth/callback", "/demo", "/dashboard", "/app", "/docs", "/openapi.json", "/health", "/gbp", "/gbp/privacy"];
-    const postOnly = ["/pubsub", "/approvals", "/connect-link", "/client-bindings", "/scoped-tokens"];
+    const postOnly = ["/pubsub", "/approvals", "/connect-link", "/client-bindings", "/scoped-tokens", CRON_PATH];
     const proposalAction = path.match(/^\/proposals\/([A-Za-z0-9-]{1,64})\/(approve|reject)$/);
     const disconnectPath = path.match(/^\/clients\/([a-z0-9][a-z0-9-]{0,63})\/disconnect$/);
     if ((proposalAction || disconnectPath) && req.method !== "POST")
@@ -1018,6 +1030,23 @@ export default {
     if (postOnly.includes(path) && req.method !== "POST")
       return json({ error: { code: "method_not_allowed", message: "POST only", retryable: false } }, 405, { allow: "POST" });
 
+    if (path === CRON_PATH) { // external scheduler trigger; dedicated token, counts only
+      const gate = rateGate(limiters.approvals, req); if (gate) return gate;
+      if (url.searchParams.has("token"))
+        return json({ error: { code: "invalid_argument", message: "token must be sent in the Authorization header, never the URL", retryable: false } }, 400);
+      if (!cronTokenConfigured(env))
+        return json({ error: { code: "server_misconfigured", message: "service unavailable", retryable: false } }, 503);
+      if (!bearerOk(req, env.CRON_BEARER_TOKEN)) {
+        const ip = clientIp(req);
+        if (limiters.authFail.exceeded(ip))
+          return json({ error: { code: "rate_limited", message: "too many failed auth attempts; retry later", retryable: true } }, 429, { "retry-after": "60" });
+        limiters.authFail.record(ip);
+        return json({ error: { code: "unauthorized", message: "bearer token required", retryable: false } }, 401,
+          { "www-authenticate": 'Bearer realm="OpenGBiz"' });
+      }
+      const counts = await runCronJobs(env, "external"); // body/params ignored by design
+      return json({ ok: true, ...counts, ran_at: new Date().toISOString() });
+    }
     const oauthRes = await handleOAuthRoute(req, env,
       { deriveBits, audit: (c, t, d) => audit(env, c, t, d), limiters,
         clientIp, now: () => Date.now() });
@@ -1211,8 +1240,10 @@ export default {
           limiters.authFail.record(clientIp(req));
           return json({ error: { code: "unauthorized", message: "invalid pubsub OIDC token", retryable: false } }, 401); }
       } else {
-        if (!secretConfigured(env.PUBSUB_SECRET))
-          return json({ error: { code: "pubsub_disabled", message: "PUBSUB_SECRET is not set; /pubsub is disabled", retryable: false } }, 503);
+        if (!secretConfigured(env.PUBSUB_SECRET) ||
+            [env.MCP_BEARER_TOKEN, env.APPROVAL_BEARER_TOKEN, env.DASHBOARD_BEARER_TOKEN,
+             env.OAUTH_OPERATOR_TOKEN, env.CRON_BEARER_TOKEN].some(t => t && t === env.PUBSUB_SECRET))
+          return json({ error: { code: "pubsub_disabled", message: "PUBSUB_SECRET is not set or reuses another lane's token; /pubsub is disabled", retryable: false } }, 503);
         const presented = req.headers.get("x-pubsub-secret") || "";
         if (!timingSafeEqualStr(presented, env.PUBSUB_SECRET)) {
           if (limiters.authFail.exceeded(clientIp(req)))
@@ -1300,7 +1331,10 @@ export default {
       return html(demoDashboardHtml(), { script: true });
     if (path === "/docs") return html(docsHtml(TOOLS));
     if (path === "/openapi.json") return json(openApiJson(TOOLS));
-    if (path === "/health") return json({ ok: true, service: "gbp-api", app: APP_NAME, version: VERSION, oauth_configured: oauthConfigured(env), time: new Date().toISOString() });
+    if (path === "/health") { const lastCron = await lastCronRunAt(env);
+      return json({ ok: true, service: "gbp-api", app: APP_NAME, version: VERSION, oauth_configured: oauthConfigured(env),
+        cron_configured: cronTokenConfigured(env), last_cron_run_at: lastCron, cron_stale: cronStale(lastCron),
+        time: new Date().toISOString() }); }
     if (path === "/gbp" || path === "/gbp/privacy")
       return html(path.endsWith("privacy") ? PRIVACY_HTML : HOME_HTML);
     if (path === "/approvals") {
@@ -1537,7 +1571,7 @@ export default {
     const gate = authGate(req, env, "mcp");
     if (gate) return gate;
     return json({ service: "gbp-api", app: APP_NAME, version: VERSION,
-      endpoints: ["/", "/login", "/health", "/demo", "/dashboard", "/docs", "/openapi.json", "/gbp", "/gbp/privacy", "/connect", "/oauth/callback", "/mcp", "/approvals", "/connect-link", "/client-bindings", "/proposals", "/proposals/{id}/approve", "/proposals/{id}/reject", "/clients/{id}/disconnect", "/pubsub", "/scoped-tokens", "/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-authorization-server", "/oauth/register", "/oauth/authorize", "/oauth/token", "/oauth/revoke"] });
+      endpoints: ["/", "/login", "/health", "/demo", "/dashboard", "/docs", "/openapi.json", "/gbp", "/gbp/privacy", "/connect", "/oauth/callback", "/mcp", "/approvals", "/connect-link", "/client-bindings", "/proposals", "/proposals/{id}/approve", "/proposals/{id}/reject", "/clients/{id}/disconnect", "/pubsub", "/scoped-tokens", "/internal/cron/run-scheduled", "/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-authorization-server", "/oauth/register", "/oauth/authorize", "/oauth/token", "/oauth/revoke"] });
   } catch (e) {
     if (e.code === "payload_too_large" || e.code === "invalid_json")
       return json({ error: { code: e.code, message: e.message, retryable: false } }, e.code === "payload_too_large" ? 413 : 400);

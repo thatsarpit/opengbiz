@@ -3,7 +3,7 @@
 Operator runbook for deploying or upgrading the Worker. Names and placeholders
 only — never paste a real secret value into this file, git, or chat.
 
-Current code: **v2.12.0** (see `CHANGELOG.md`); `/health` reports `2.12.0`
+Current code: **v2.13.0** (see `CHANGELOG.md`); `/health` reports `2.13.0`
 once deployed. A code release is not a deployment — follow the gate below.
 
 > **Pre-deploy gate — all four, every upgrade:**
@@ -179,6 +179,7 @@ in the dashboard: Worker → Settings → Variables and Secrets → Add → type
 | `DASHBOARD_BEARER_TOKEN` | Secret | For `/app` | Human viewer login for the live read-only dashboard at `/app`. ≥16 chars, **must differ from MCP + approval bearers**; `/app` fails closed (503) until set. Exchanged once for an 8-hour HttpOnly session cookie. |
 | `OAUTH_OPERATOR_TOKEN` | Secret | Optional | Enables the OAuth 2.1 AS for MCP clients (docs/oauth.md). ≥32 chars, distinct from MCP/approval/dashboard tokens, requires `CANONICAL_ORIGIN` + migration `0008`. Consent + admin credential; never give it to an agent. |
 | `PUBSUB_EXPECTED_SUBSCRIPTION` | Var | Optional | When set, `/pubsub` ack-drops deliveries whose subscription differs. |
+| `CRON_BEARER_TOKEN` | Secret | Optional | Enables `POST /internal/cron/run-scheduled` for external schedulers (no free Cloudflare cron slot). ≥32 chars, **distinct from MCP/approval/dashboard/OAuth-operator/PubSub tokens**; unset/short/reused ⇒ 503. Header-only (`Authorization: Bearer …`); a `?token=` value is rejected. It can only trigger due approved posts + housekeeping. `/health` reports `cron_configured`, `last_cron_run_at`, `cron_stale`. See docs/cron-scheduler.md. |
 
 Rotation notes: rotating `MCP_BEARER_TOKEN`/`APPROVAL_BEARER_TOKEN` is a
 config change on the holder's side only. Rotating `PUBSUB_SECRET` means

@@ -9,7 +9,7 @@ Never commit a real token.
 
 OpenGBiz speaks MCP (protocol `2025-03-26`) at `POST /mcp`, authenticated
 with the `MCP_BEARER_TOKEN` bearer token. Supported methods: `initialize`,
-`tools/list`, `tools/call` (36 `gbp_*` tools).
+`tools/list`, `tools/call`, `ping`, `notifications/*` (38 `gbp_*` tools).
 
 List the tools:
 

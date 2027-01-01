@@ -79,5 +79,8 @@ migrations_dir = "migrations"
 #   OAUTH_OPERATOR_TOKEN    optional; enables the OAuth 2.1 AS for MCP
 #                           clients (>=32 chars, distinct from all above,
 #                           requires CANONICAL_ORIGIN + migration 0008)
+#   CRON_BEARER_TOKEN       optional; >=32 chars, distinct from every other
+#                           token; enables POST /internal/cron/run-scheduled
+#                           for external schedulers (docs/cron-scheduler.md)
 #   PUBSUB_EXPECTED_SUBSCRIPTION optional var; when set, /pubsub drops
 #                           deliveries from any other subscription

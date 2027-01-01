@@ -38,7 +38,7 @@ further down. No tool can skip them for you.
 ```sh
 git clone https://github.com/thatsarpit/opengbiz.git
 cd opengbiz
-npm test            # zero dependencies, no network, no secrets needed
+npm test            # 221 tests, zero dependencies, no network/secrets
 ```
 
 Then open [`dashboard-preview.html`](dashboard-preview.html) in any browser —
@@ -59,7 +59,7 @@ it on first use. Then open:
 
 | URL | What you get |
 |---|---|
-| `http://localhost:8787/health` | `{"ok":true,"service":"gbp-api","app":"OpenGBiz","version":"2.12.0",...}` |
+| `http://localhost:8787/health` | `{"ok":true,"service":"gbp-api","app":"OpenGBiz","version":"2.13.0",...}` |
 | `http://localhost:8787/demo` | Sample weekly report JSON (fictional café) |
 | `http://localhost:8787/dashboard` | Dashboard UI on sample data |
 | `http://localhost:8787/docs` | Built-in tool/endpoint docs page |
@@ -120,9 +120,12 @@ Endpoint:  POST https://<your-worker>/mcp
 Header:    Authorization: Bearer <MCP_BEARER_TOKEN>
 ```
 
-Minimal JSON-RPC MCP: `initialize`, `tools/list`, `tools/call` only (no `ping`,
-no `notifications/initialized`, no GET/SSE stream). Any client that can send a
-Streamable-HTTP-style POST with a static bearer header can connect, for example:
+Streamable-HTTP MCP (legacy handshake era): protocol-version negotiation
+(`2025-03-26`/`2025-06-18`/`2025-11-25`), `initialize`, `tools/list`,
+`tools/call`, `ping`, `notifications/*` → 202, empty `resources/list` /
+`prompts/list`, tool annotations + `structuredContent` (no GET/SSE stream).
+Any client that can send a Streamable-HTTP POST with a static bearer <redacted>
+can connect, for example:
 
 ```json
 {
@@ -136,9 +139,15 @@ Streamable-HTTP-style POST with a static bearer header can connect, for example:
 ```
 
 Give the agent **only** the MCP token. The approval token stays human-held —
-that separation is what makes approval real. Specific third-party MCP clients
-are not yet verified end-to-end; tested clients will be listed with dates as
-they pass. See [docs/mcp-setup.md](docs/mcp-setup.md) and
+that separation is what makes approval real. For multi-agent setups, issue
+**per-client scoped tokens** (`POST /scoped-tokens`, approval bearer only;
+see [docs/client-scoping.md](docs/client-scoping.md)) or enable the built-in
+**OAuth 2.1 authorization server** for MCP clients that require OAuth
+(off by default, `mcp:read`/`mcp:propose` scopes — no OAuth scope can
+approve writes; see [docs/oauth.md](docs/oauth.md)). Per-client setup
+configs (Muse, Codex, Cursor, Claude Code, Executor) are in
+[docs/mcp-setup.md](docs/mcp-setup.md); they are config guidance, not yet a
+verified end-to-end client matrix. See also
 [`examples/mcp-config.json`](examples/mcp-config.json).
 
 ## Features
@@ -153,7 +162,7 @@ they pass. See [docs/mcp-setup.md](docs/mcp-setup.md) and
 | Insight (read) | `gbp_profile_audit` (incl. completeness score with honest unknown fields), `gbp_competitor_snapshot`, `gbp_performance`, `gbp_search_keywords`, `gbp_weekly_report` | Audit score 0–100 + fixes; weekly report v2 (rating delta, unreplied aging, post cadence, completeness baseline, next actions; unfetched sections report unknown); competitor data is public caller-supplied only, labelled — no scraping |
 | Posts & media (read) | `gbp_list_posts`, `gbp_posts_operator`, `gbp_list_media`, `gbp_list_scheduled_posts` | Operator view merges scheduled queue + published posts per location (filter/sort/search; unknown state never shown as live) |
 | Writes (approval-gated) | `gbp_reply_review`, `gbp_delete_reply`, `gbp_create_post`, `gbp_update_post`, `gbp_delete_post`, `gbp_schedule_post`, `gbp_upload_media`, `gbp_create_media`, `gbp_delete_media`, `gbp_update_location`, `gbp_update_attributes`, `gbp_set_notifications`, `gbp_disconnect_client` | Exact-payload approval, single-use, 15-minute expiry, stamped with the client's connection epoch (migration `0007`): disconnect/reconnect invalidates every prior approval/proposal atomically; disconnect revokes the grant, deletes the stored token, cancels queued posts/proposals |
-| Internal config (bearer + audit) | `gbp_set_client_voice`, `gbp_cancel_scheduled_post`, `gbp_propose_write`, `gbp_list_proposals` | No Google write; still authenticated and audited. Proposals are pending drafts for human decision — never approvals |
+| Internal config (bearer + audit) | `gbp_set_client_voice`, `gbp_cancel_scheduled_post`, `gbp_propose_write`, `gbp_list_proposals`, `gbp_save_report_snapshot`, `gbp_list_report_snapshots` | No Google write; still authenticated and audited. Proposals are pending drafts for human decision — never approvals. Report snapshots persist PII-stripped weekly metrics; deltas only within the same connection epoch |
 
 Plus, outside MCP: signed single-use OAuth connect links per client, a public
 demo dashboard, `/docs` and `/openapi.json`, Pub/Sub event storage, scheduled
@@ -174,8 +183,7 @@ in practice for real (non-demo) clients — `account_location`
 
 Real screenshot of the committed demo UI (fictional café, labelled sample
 data — regenerate with `node scripts/preview.mjs` +
-`node scripts/capture-screenshots.mjs`). Dark and mobile captures live in
-[`assets/`](assets/).
+`node scripts/capture-screenshots.mjs`).
 
 Two surfaces, honestly labelled:
 
@@ -283,12 +291,12 @@ set your secrets. The manual path below is short and is the tested shape.
    ```sh
    npx wrangler d1 create opengbiz
    ```
-   Then apply migrations **in order** (`0001` → `0007`, before deploying
-   code that needs them). Fresh database: all seven. Upgrading: only the
-   new ones — `0003_security.sql`, `0005_client_bindings.sql` and
-   `0007_connection_epoch.sql` contain `ALTER TABLE` and must run exactly
-   once; re-running them errors. Prefer tracked
-   `npx wrangler d1 migrations apply opengbiz --remote` (see DEPLOY.md §3).
+   Then apply migrations **in order** (`0001` → `0010`, before deploying
+   code that needs them). Fresh database: all ten. Upgrading: only the
+   new ones — `0003`, `0005`, `0006`, `0007` and `0010` contain
+   `ALTER TABLE` and must run exactly once; re-running them errors.
+   Prefer tracked `npx wrangler d1 migrations apply opengbiz --remote`
+   (see DEPLOY.md §3), which records what has run:
    ```sh
    npx wrangler d1 execute opengbiz --remote --file=migrations/0001_init.sql
    npx wrangler d1 execute opengbiz --remote --file=migrations/0002_features.sql
@@ -297,6 +305,9 @@ set your secrets. The manual path below is short and is the tested shape.
    npx wrangler d1 execute opengbiz --remote --file=migrations/0005_client_bindings.sql
    npx wrangler d1 execute opengbiz --remote --file=migrations/0006_proposals.sql
    npx wrangler d1 execute opengbiz --remote --file=migrations/0007_connection_epoch.sql
+   npx wrangler d1 execute opengbiz --remote --file=migrations/0008_oauth.sql
+   npx wrangler d1 execute opengbiz --remote --file=migrations/0009_scoped_tokens.sql
+   npx wrangler d1 execute opengbiz --remote --file=migrations/0010_epoch_pubsub_snapshots.sql
    ```
 3. **Secrets** (Secret bindings, never plain variables, never committed):
    ```sh
@@ -307,13 +318,16 @@ set your secrets. The manual path below is short and is the tested shape.
    npx wrangler secret put DASHBOARD_BEARER_TOKEN  # DIFFERENT again; enables /app
    npx wrangler secret put TOKEN_ENCRYPTION_KEY    # openssl rand -base64 32
    npx wrangler secret put PUBSUB_SECRET           # optional; /pubsub secret mode
+   npx wrangler secret put CRON_BEARER_TOKEN       # optional, 32+ chars, distinct;
+   # enables POST /internal/cron/run-scheduled for external schedulers
+   # (accounts with no free Cloudflare cron slot; docs/cron-scheduler.md)
    # …or OIDC mode instead: PUBSUB_OIDC_AUDIENCE + PUBSUB_OIDC_SERVICE_ACCOUNT
    # (both or neither; see DEPLOY.md §6 — never either/or)
    ```
 4. **Deploy and verify.**
    ```sh
    npx wrangler deploy
-   curl -s https://<your-worker>/health   # expect {"ok":true,...,"version":"2.12.0"}
+   curl -s https://<your-worker>/health   # expect {"ok":true,...,"version":"2.13.0"}
    ```
    Then open `/demo` and `/dashboard` on your Worker URL, and register
    `https://<your-worker>/mcp` with the bearer header in your MCP client.
@@ -389,7 +403,7 @@ than trusting a table here.
 
 ## Known limits
 
-Current as of v2.12.0 (2027-01-01). Verified locally with the test suite and
+Current as of v2.13.0 (2027-01-01). Verified locally with the test suite and
 direct demo endpoint/tool exercise; not yet verified against a live public
 deployment.
 
@@ -409,10 +423,11 @@ deployment.
   can be bound to an account/location allowlist (`POST /client-bindings`,
   migration 0005) so one client's token cannot touch another's location.
   Unbound legacy clients are allowed with a warning in the approval response.
-- **Single global MCP bearer:** one agent token can read/write every client
-  (agency-admin model). A per-client scope library (`src/client-scope.mjs`)
-  exists but is **not wired** to any token issuer yet — no per-client scoping
-  is enforced. Do not hand the MCP token to clients.
+- **Global MCP bearer still exists:** the global agent token can read/write
+  every client (agency-admin model) — do not hand it to clients. Prefer
+  per-client scoped tokens (`POST /scoped-tokens`, migration `0009`,
+  enforced per tool call) or the OAuth 2.1 AS (`mcp:read`/`mcp:propose`,
+  migration `0008`) for narrower agents; neither can approve writes.
 - **Rate limits are best-effort in-isolate** (auth failures, approvals,
   connect, pubsub, MCP). Add a Cloudflare WAF rate-limiting rule for hard
   enforcement.
@@ -437,15 +452,17 @@ deployment.
 ## Roadmap
 
 - [x] Authenticated real-data dashboard (`/app`, read-only; `/dashboard` stays public demo)
-- [ ] Per-client MCP scoping + per-approver identity
+- [x] Per-client MCP scoping (scoped tokens + OAuth 2.1 AS, v2.12.0)
+- [ ] Per-approver identity (approval is still one human-held bearer)
 - [ ] New-review alerts (Pub/Sub OIDC verification shipped opt-in in v2.10.0,
       pending live-delivery verification; notification delivery still to do —
       today events are stored only)
 - [x] Normalised performance/keywords inside weekly reports + dashboard
 - [x] Approval-queue proposals + revoke/disconnect tool
 - [ ] Q&A via Google's Q&A API once enabled/quota-approved (see Known limits)
-- [ ] Full MCP transport compatibility (`ping`/`notifications`/SSE) + a
-      verified client matrix
+- [x] MCP Streamable-HTTP conformance (`ping`/`notifications`, v2.11.0)
+- [ ] Verified third-party client matrix + GET/SSE stream
+- [x] External cron trigger for accounts with no free cron slot (v2.13.0)
 
 Not planned: fake/gated reviews, email/WhatsApp report sending in core,
 per-location pricing in core.

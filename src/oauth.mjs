@@ -14,7 +14,9 @@ export const OAUTH_SCOPES = ["mcp:read", "mcp:propose"];
 export const ACCESS_TTL_S = 3600, CODE_TTL_S = 300, PENDING_TTL_S = 600;
 export const REFRESH_TTL_S = 30 * 86400, GRANT_TTL_S = 90 * 86400;
 const SEC = { "x-content-type-options": "nosniff", "referrer-policy": "no-referrer",
-  "cache-control": "no-store", "x-frame-options": "DENY" };
+  "cache-control": "no-store", "x-frame-options": "DENY",
+  "strict-transport-security": "max-age=31536000; includeSubDomains",
+  "permissions-policy": "camera=(), microphone=(), geolocation=()" };
 const CORS = { "access-control-allow-origin": "*",
   "access-control-allow-methods": "GET, POST, OPTIONS",
   "access-control-allow-headers": "content-type, authorization",
@@ -471,7 +473,7 @@ export async function handleOAuthRoute(req, env, deps) {
     }
     if (path === "/oauth/authorize") {
       if (req.method === "GET") return limited(deps.limiters?.oauthAuthorize) || await authorizeGet(req, env, deps, url);
-      if (req.method === "POST") return await authorizePost(req, env, deps);
+      if (req.method === "POST") return limited(deps.limiters?.oauthAuthorize) || await authorizePost(req, env, deps);
       return errorPage("GET or POST only", 405);
     }
     if (path === "/oauth/token") {

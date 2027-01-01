@@ -153,4 +153,4 @@ links always use the canonical host regardless of which alias minted them.
   `start_month`+`end_month` (`gbp_search_keywords`),
   `you`+`competitors` (`gbp_competitor_snapshot`).
 - One global MCP bearer can read/write every client (agency-admin model).
-  There is no per-client scoping yet — do not hand the MCP token to clients.
+- Per-client scoped tokens and OAuth scopes are enforced (docs/client-scoping.md, docs/oauth.md); the global MCP bearer remains agency-admin.

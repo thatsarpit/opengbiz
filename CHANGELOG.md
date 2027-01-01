@@ -6,6 +6,31 @@ semantic versioning. A code release is not a deployment: upgrading a live
 Worker additionally requires the pre-deploy gate in `DEPLOY.md` (migrations
 first, secrets as Secret bindings, distinct approval token).
 
+## [2.13.0] — 2027-01-01
+
+### Added
+- Public landing page at `/` (`/login`, `/launches` redirect to `/app`).
+- External cron trigger `POST /internal/cron/run-scheduled` for accounts
+  with no free Cloudflare cron slot (docs/cron-scheduler.md): dedicated
+  `CRON_BEARER_TOKEN` (≥32 chars, distinct from every other lane token,
+  fail closed 503 unset/short/reused, header-only, `?token=` rejected),
+  no caller parameters honoured, counts-only response, audited runs.
+  `scheduled()` and the endpoint share one `runCronJobs` body.
+- `/health` gains `cron_configured`, `last_cron_run_at`, `cron_stale`
+  (read from the audit trail; fails soft if D1 is unavailable).
+
+### Security
+- `Strict-Transport-Security` + `Permissions-Policy` on Worker, OAuth and
+  dashboard responses.
+- `POST /oauth/authorize` is rate-limited (was unlimited).
+- `PUBSUB_SECRET` reusing another lane's token now disables `/pubsub`
+  (503) instead of silently collapsing lanes.
+
+### Fixed
+- Docs accuracy: README/docs no longer claim migrations stop at `0007`,
+  no `ping`/`notifications`, or no per-client scoping; report-snapshot
+  tools listed (38/38); roadmap refreshed to v2.13.0; docs index complete.
+
 ## [2.12.0] — 2027-01-01
 
 ### Added

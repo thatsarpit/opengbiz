@@ -28,3 +28,6 @@ GOOGLE_APP_STATUS=testing
 CANONICAL_ORIGIN=
 # Optional comma-separated extra browser Origins for /mcp:
 MCP_ALLOWED_ORIGINS=
+# Optional external-cron trigger token (>=32 chars, distinct from every other
+# token); enables POST /internal/cron/run-scheduled. Header-only, never ?token=.
+CRON_BEARER_TOKEN=

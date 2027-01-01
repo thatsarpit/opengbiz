@@ -31,7 +31,9 @@ import { secretConfigured, timingSafeEqualStr, redactSecrets, isClientId,
 export const SESSION_COOKIE = "opengbiz_session";
 export const SESSION_MAX_AGE = 8 * 3600;
 const SEC_HEADERS = { "x-content-type-options": "nosniff", "referrer-policy": "no-referrer",
-  "cache-control": "no-store", "x-frame-options": "DENY" };
+  "cache-control": "no-store", "x-frame-options": "DENY",
+  "strict-transport-security": "max-age=31536000; includeSubDomains",
+  "permissions-policy": "camera=(), microphone=(), geolocation=()" };
 export const APP_CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; " +
   "connect-src 'self'; img-src data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 const json = (o, s = 200, extra = {}) => new Response(JSON.stringify(o),
