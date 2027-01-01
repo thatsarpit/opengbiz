@@ -40,6 +40,10 @@ export function betterAuthConfig(env = {}) {
     organization: Object.freeze({ enabled: true }),
     // Invite-only until transactional email + Turnstile gates pass.
     publicSignup: false,
+    disableSignUp: true,
+    allowUserToCreateOrganization: false,
+    trustedOrigins: Object.freeze([url.origin]),
+    rateLimitStorage: "database",
   }) };
 }
 

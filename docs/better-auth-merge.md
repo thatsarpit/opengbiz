@@ -13,7 +13,17 @@ change with its own deploy approval.
 
 - **Better Auth (MIT, $0 unlimited users/orgs)** primary; Clerk fallback.
   Clerk's org meter is the cliff (~$200/mo at 200 agency orgs vs $0).
-- Self-hosted on the existing Worker + D1 via Drizzle `drizzle-orm/d1`.
+- Self-hosted on the existing Worker + D1 via **native D1**
+  (`betterAuth({ database: env.DB })`, first-class since Better Auth 1.5) —
+  not Drizzle, not external Kysely. Native D1 is the only option adding a
+  single runtime dependency; Drizzle-for-auth-only would mean a parallel
+  schema/migration system beside our numbered raw-SQL migrations (revisit
+  only if the whole app adopts Drizzle). Full `better-auth` entry required
+  (includes internal Kysely), not `better-auth/minimal`.
+- Pins (Jan 2027, exact, no carets): `better-auth@1.7.32` (latest stable
+  2026-12-23; not the 1.8 beta; >=1.7.16 clears the Dec 2026
+  phone-verification CVE), dev CLI `auth@1.7.32` pinned equal so generated
+  schema matches runtime.
 - Identity only: `openid email profile` Google sign-in is a separate
   consent from the GBP `business.manage` connect flow. Never reuse the
   business grant as a login (see `multi-tenancy.md` invariants).
@@ -27,7 +37,7 @@ Promotion:
 | Draft | Promoted as | Contents |
 |---|---|---|
 | `migrations-draft/0012_tenancy_billing.sql` | `migrations/0012_tenancy_billing.sql` | orgs/users/memberships/invites, `gbp_clients.org_id` |
-| Better Auth schema (new) | `migrations/0013_better_auth.sql` | Better Auth user/session/account/organization/member/invitation tables, prefixed to coexist in shared D1 |
+| Better Auth schema (generated) | `migrations/0013_better_auth.sql` | `user`, `session` (+`activeOrganizationId`), `account`, `verification`, `organization`, `member`, `invitation`, `rateLimit` (database storage — in-memory limiting is per-isolate on Workers). Generate with pinned `auth@1.7.32 generate`, review, never hand-write DDL, never migrate at request time. |
 
 Never edit an applied migration; tracking is by filename. Both new
 migrations stay gated: code must fail closed (`migration_required` 503)
@@ -35,9 +45,12 @@ when tables are absent, matching the proposals/epoch pattern.
 
 ## Merge steps
 
-1. Add dependencies `better-auth` + `drizzle-orm` (first runtime deps —
-   record bundle-size delta in the PR; Worker free-plan size limit is
-   the budget). Pin exact versions; no caret ranges on auth.
+1. Add dependency `better-auth@1.7.32` only (first runtime dep; expect
+   ~1-2 MB bundle delta — Worker limit is 64 MiB uncompressed on all plans
+   since Sep 2026, so the real gates are 1s startup + 128 MB isolate
+   memory). Acceptance: `wrangler deploy --dry-run` delta recorded +
+   cold-start smoke on a non-auth route. Dynamic-import the auth module
+   inside the gated route so gate-off requests never initialise it.
 2. `src/auth.mjs`: `createAuth(env)` fail-closed — missing `DB`,
    `BETTER_AUTH_SECRET` < 32 chars, non-https `BETTER_AUTH_URL`, or
    half-configured Google vars ⇒ auth routes 503, operator lanes
@@ -66,6 +79,18 @@ when tables are absent, matching the proposals/epoch pattern.
 - Google verification + GBP Basic API Access (see
   `google-verification-pack.md`) — tenant connect flow is useless while
   Testing-mode refresh tokens expire in 7 days.
+- Workers specifics: `nodejs_compat` if compatibility date < 2026-08-04
+  (do not bump compat date casually); `advanced.ipAddress.ipAddressHeaders:
+  ["cf-connecting-ip"]` or rate limiting collapses to one bucket; KV cannot
+  be `secondaryStorage`. Per-request construction, `trustedOrigins` exact
+  production origins only. Invite-only: `disableSignUp: true`,
+  `allowUserToCreateOrganization: false`, orgs created server-side,
+  `requireEmailVerificationOnInvitation: true` once invitation email exists.
+  `session.activeOrganizationId` is a UX hint only — every tenant query
+  joins `member` on userId+organizationId server-side.
+- Merge order: code+migration gate-off -> dry-run bundle/startup verified
+  -> migration applied (after backup) -> secret set -> flag flipped in a
+  separate deploy. Rollback = flag off; tables stay inert.
 - Legal: DPDP/GDPR duties for tenant PII (see
   `research/2027-01-02-legal.md`); privacy policy update naming Better
   Auth as processor-free self-hosted identity.
