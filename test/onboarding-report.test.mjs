@@ -256,7 +256,7 @@ test("report v2: full report sections, next actions, text, channels, no WhatsApp
     previousCompleteness: { score: 70, coverage: 100, missing_fields: [], unknown_fields: [] } });
   assert.equal(r.version, 2);
   assert.deepEqual(Object.keys(r.sections),
-    ["rating_delta", "unreplied_aging", "post_cadence", "completeness_changes", "next_actions"]);
+    ["rating_delta", "unreplied_aging", "response_time", "post_cadence", "completeness_changes", "next_actions"]);
   assert.equal(r.sections.post_cadence.state, "stale");
   assert.deepEqual(r.sections.completeness_changes.newly_missing, ["website"]);
   const ids = r.next_actions.map(a => a.id);

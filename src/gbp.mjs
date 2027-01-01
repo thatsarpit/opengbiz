@@ -138,6 +138,7 @@ export function compactReview(r){const stars={ONE:1,TWO:2,THREE:3,FOUR:4,FIVE:5}
   reviewer:r.reviewer?.displayName||null, comment:(r.comment||"").slice(0,500),
   created_at:r.createTime||null, updated_at:r.updateTime||null,
   replied:!!r.reviewReply, reply:(r.reviewReply?.comment||"").slice(0,500)||null,
+  reply_updated_at:r.reviewReply?.updateTime||null,
   reply_truncated:(r.reviewReply?.comment||"").length>500,
   comment_truncated:(r.comment||"").length>500};}
 // OpenGMB-style guardrails (MIT, patterns only): block mechanical mistakes in replies.

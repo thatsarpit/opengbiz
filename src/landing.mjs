@@ -189,7 +189,7 @@ th,td{padding:11px 10px;font-size:13.5px}.flow{grid-template-columns:1fr}
 <section id="product"><p class="eyebrow reveal">Why it exists</p><h2 class="reveal">Unanswered reviews cost you the next customer.</h2>
 <p class="lede reveal">People read replies before they visit. Most businesses never reply — no time, no words, three locations, one phone. ${APP_NAME} closes that gap without handing your voice to a bot.</p>
 <div class="grid">
-<div class="card reveal"><h3>Reviews sitting unanswered</h3><p>Every new review gets a draft in your voice and language. Low-star reviews surface first, aging is visible.</p></div>
+<div class="card reveal"><h3>Reviews sitting unanswered</h3><p>Every new review gets a draft in your voice and language. Low-star reviews surface first, every unreplied review shows its age, and your median reply time is tracked — 89% of US consumers surveyed expect a response (BrightLocal 2026).</p></div>
 <div class="card reveal"><h3>Profile quietly going stale</h3><p>Completeness audit with concrete fixes, posts scheduled per location, search terms customers actually used.</p></div>
 <div class="card reveal"><h3>No idea what changed</h3><p>A plain-language weekly report: rating movement, unreplied count, post cadence, next actions.</p></div>
 </div></section>

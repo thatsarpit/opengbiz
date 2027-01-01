@@ -23,7 +23,7 @@ import { PWA_HEAD, PWA_CSS, bottomNavHtml } from "./pwa.mjs";
 import { summarizeReviews, compactReview } from "./gbp.mjs";
 import { bulkDrafts, TEMPLATE_CATALOG } from "./templates.mjs";
 import { listProposals } from "./proposals.mjs";
-import { filterReviews, ratingTrend, REVIEW_FILTERS, REVIEW_SORTS } from "./insights.mjs";
+import { filterReviews, ratingTrend, responseStats, REVIEW_FILTERS, REVIEW_SORTS } from "./insights.mjs";
 import { POST_LIST_FILTERS, POST_LIST_SORTS } from "./posts-operator.mjs";
 import { reviewLinkFromLocation, REVIEW_REQUEST_LANGUAGES } from "./review-request.mjs";
 import { tokenAlerts } from "./onboarding.mjs";
@@ -286,6 +286,7 @@ async function api(req, env, deps, url) {
           filter, sort, unreplied_count: summary.unreplied,
           low_star_unreplied: summary.lowStarUnreplied,
           trend: ratingTrend(compact, { sampleCapped: !!all.truncated }),
+          response: responseStats(compact, { sampleCapped: !!all.truncated }),
           templates: { catalog: TEMPLATE_CATALOG, voice,
             note: "Read-only: reply templates + saved client voice. Drafts still need exact-text human approval." },
           next_offset: offset + limit < rows.length ? offset + limit : null,
@@ -999,6 +1000,41 @@ function trendCard(data) {
   card.appendChild(meta);
   return card;
 }
+
+function fmtHours(hv) {
+  if (hv === null || hv === undefined) return "not measured";
+  if (hv < 1) return Math.round(hv * 60) + " min";
+  if (hv < 48) return hv + " h";
+  return (Math.round(hv / 24 * 10) / 10) + " days";
+}
+function responseCard(data) {
+  var r = data.response; if (!r) return null;
+  var card = h("div", "card"); card.style.marginBottom = "1rem";
+  var head = h("div", "row"); head.style.justifyContent = "space-between";
+  var t = h("h3", null, "Reply speed & ageing");
+  t.style.cssText = "margin:0;font-size:.95rem"; head.appendChild(t);
+  if (r.low_star_unreplied_over_72h)
+    head.appendChild(pill(fmt(r.low_star_unreplied_over_72h) + " low-star waiting 3+ days", "red"));
+  card.appendChild(head);
+  var line = r.measured_replies
+    ? "Median reply " + fmtHours(r.median_response_hours) + " · 90% within " +
+      fmtHours(r.p90_response_hours) + " · " + r.replied_within_24h_pct +
+      "% answered in 24 h (" + fmt(r.measured_replies) + " measured replies" +
+      (r.unmeasured_replies ? ", " + fmt(r.unmeasured_replies) + " unmeasured" : "") +
+      ", all fetched reviews)"
+    : "No measurable replies yet — reply timestamps missing or none sent.";
+  card.appendChild(h("p", null, line));
+  var a = r.ageing || {};
+  var ageing = "Waiting: " + fmt(a.under_24h || 0) + " under a day · " +
+    fmt(a.d1_3 || 0) + " at 1–3 days · " + fmt(a.d3_7 || 0) + " at 3–7 days · " +
+    fmt(a.over_7d || 0) + " at 7+ days" +
+    (a.unknown_age ? " · " + fmt(a.unknown_age) + " unknown age" : "") +
+    (r.oldest_unreplied_hours !== null && r.oldest_unreplied_hours !== undefined
+      ? " · oldest waiting " + fmtHours(r.oldest_unreplied_hours) : "");
+  card.appendChild(h("p", "muted small", ageing));
+  card.appendChild(h("p", "muted small", r.note));
+  return card;
+}
 function renderReviews(res) {
   var list = document.querySelector("[data-reviews-list]");
   clear(list); list.setAttribute("aria-busy", "false"); setBusy("reviews", false);
@@ -1009,6 +1045,7 @@ function renderReviews(res) {
   if (shown) shown.textContent = data.reviews.length + " of " + data.total_matching + " matching reviews" +
     (data.truncated ? " · scan capped" : "");
   if (data.trend && data.trend.buckets) list.appendChild(trendCard(data));
+  var rc = responseCard(data); if (rc) list.appendChild(rc);
   if (!data.reviews.length) { list.appendChild(emptyCard(state.q || state.filter !== "all"
     ? "No reviews match this filter." : "No reviews yet for this location.")); return; }
   data.reviews.forEach(function (r) {

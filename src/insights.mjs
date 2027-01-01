@@ -66,3 +66,73 @@ export function ratingTrend(rows = [], { bucketDays = 7, buckets = 8, now = Date
       average_rating: _rated ? +(_stars / _rated).toFixed(2) : null })),
   };
 }
+
+const HOUR = 36e5;
+const parseT = v => { const t = Date.parse(v || ""); return Number.isFinite(t) ? t : null; };
+const round1 = n => n < 1 ? Math.round(n * 100) / 100 : Math.round(n * 10) / 10;
+
+/** Reply response-time + unreplied ageing over compact reviews.
+ *  Response time = review created_at -> reply_updated_at (Google's
+ *  reviewReply.updateTime). Caveat, stated in `note`: that timestamp is the
+ *  reply's last update, so an edited reply measures to its latest edit, not
+ *  its first posting — it can only overstate, never understate, the wait.
+ *  Rows with missing/invalid/future timestamps, or a reply dated before the
+ *  review, are counted as unmeasured/unknown-age and excluded from every
+ *  statistic — never treated as instant. No measured replies => null
+ *  medians/percentages, never a fake 0. `sample_capped` mirrors the fetch
+ *  truncation flag. */
+export function responseStats(rows = [], { now = Date.now(), sampleCapped = false } = {}) {
+  const durations = [];
+  let replied = 0, unmeasuredReplied = 0;
+  const ageing = { under_24h: 0, d1_3: 0, d3_7: 0, over_7d: 0, unknown_age: 0 };
+  let unreplied = 0, lowStarOver72h = 0, oldestUnrepliedHours = null;
+  for (const r of rows || []) {
+    const created = parseT(r?.created_at);
+    if (r?.replied) {
+      replied++;
+      const repliedAt = parseT(r?.reply_updated_at);
+      if (created === null || repliedAt === null || repliedAt < created || repliedAt > now) {
+        unmeasuredReplied++; continue;
+      }
+      durations.push((repliedAt - created) / HOUR);
+    } else {
+      unreplied++;
+      if (created === null || created > now) { ageing.unknown_age++; continue; }
+      const ageH = (now - created) / HOUR;
+      if (ageH < 24) ageing.under_24h++;
+      else if (ageH < 72) ageing.d1_3++;
+      else if (ageH < 168) ageing.d3_7++;
+      else ageing.over_7d++;
+      if (ageH >= 72 && (r?.stars ?? 9) <= 3) lowStarOver72h++;
+      if (oldestUnrepliedHours === null || ageH > oldestUnrepliedHours)
+        oldestUnrepliedHours = ageH;
+    }
+  }
+  durations.sort((a, b) => a - b);
+  const n = durations.length;
+  const median = n ? (n % 2 ? durations[(n - 1) / 2]
+    : (durations[n / 2 - 1] + durations[n / 2]) / 2) : null;
+  // Nearest-rank p90: the value 90% of measured replies were at or under.
+  const p90 = n ? durations[Math.max(0, Math.ceil(0.9 * n) - 1)] : null;
+  // Clamp partial shares to 1-99: 199/200 must never read "100%".
+  const within = h => { if (!n) return null;
+    const k = durations.filter(d => d <= h).length;
+    return k === 0 ? 0 : k === n ? 100
+      : Math.min(99, Math.max(1, Math.round((k / n) * 100))); };
+  return {
+    sample_capped: !!sampleCapped,
+    replied, measured_replies: n, unmeasured_replies: unmeasuredReplied,
+    median_response_hours: median === null ? null : round1(median),
+    p90_response_hours: p90 === null ? null : round1(p90),
+    replied_within_24h_pct: within(24),
+    replied_within_72h_pct: within(72),
+    unreplied, ageing,
+    low_star_unreplied_over_72h: lowStarOver72h,
+    oldest_unreplied_hours: oldestUnrepliedHours === null ? null : round1(oldestUnrepliedHours),
+    note: "Across all fetched reviews (not just this period or filter). " +
+      "Response time uses Google's reply last-updated timestamp, so an " +
+      "edited reply measures to its latest edit. Reviews with missing or " +
+      "invalid timestamps are excluded and counted, never assumed instant." +
+      (sampleCapped ? " Scan capped: figures cover fetched reviews only." : ""),
+  };
+}

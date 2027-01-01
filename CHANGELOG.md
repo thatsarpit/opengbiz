@@ -6,6 +6,27 @@ semantic versioning. A code release is not a deployment: upgrading a live
 Worker additionally requires the pre-deploy gate in `DEPLOY.md` (migrations
 first, secrets as Secret bindings, distinct approval token).
 
+## [2.31.0] — 2027-01-02
+
+### Added
+- Reply speed & ageing (`responseStats` in `src/insights.mjs`): median and
+  p90 reply time, % answered within 24h/72h, unreplied ageing buckets
+  (under a day / 1–3d / 3–7d / 7+ days / unknown age), low-star
+  waiting 3+ days, and oldest unreplied — in the dashboard reviews view
+  ("Reply speed & ageing" card) and as a `response_time` section + line in
+  the weekly report. `compactReview` now carries `reply_updated_at`
+  (Google's `reviewReply.updateTime`). Honesty rules: that timestamp is
+  the reply's last update, so edited replies measure to their latest edit
+  (stated in UI/report); missing/invalid/future timestamps are counted as
+  unmeasured and excluded, never treated as instant; no measured replies
+  renders "not measured", never a fake 0; capped scans are flagged.
+  Research: `docs/research/2027-01-02-response-time.md` — 89% of consumers
+  expect a reply and 81% within a week (BrightLocal 2026, US); response
+  *rate* is table stakes but response-*time* analytics are enterprise/
+  done-for-you territory (Birdeye reports; Reviewshake done-for-you), so
+  median + ageing in the free dashboard is the wedge. No ranking claim:
+  Google names review count/rating, not reply speed.
+
 ## [2.30.0] — 2027-01-02
 
 ### Added

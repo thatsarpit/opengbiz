@@ -7,6 +7,7 @@
 // never a fake 0★; sample_capped is carried through when the review scan
 // was truncated so deltas are not read as profile totals.
 import { compactReview } from "./gbp.mjs";
+import { responseStats } from "./insights.mjs";
 import { normalizeCompleteness } from "./onboarding-checklist.mjs";
 
 const pct = (a, b) => (b ? `${a >= b ? "+" : ""}${Math.round(((a - b) / b) * 100)}%` : "n/a");
@@ -29,7 +30,8 @@ const toCompact = r => (r && ("starRating" in r || "reviewReply" in r
   : { review_id: r?.review_id ?? null, name: r?.name ?? null, stars: starOf(r),
       reviewer: r?.reviewer || null, comment: String(r?.comment || "").slice(0, 500),
       created_at: r?.created_at || r?.createTime || null,
-      replied: repliedOf(r), reply: r?.reply || null };
+      replied: repliedOf(r), reply: r?.reply || null,
+      reply_updated_at: r?.reply_updated_at || r?.reviewReply?.updateTime || null };
 
 function summaryOf(reviews) {
   const rated = reviews.map(starOf).filter(s => s !== null);
@@ -270,6 +272,7 @@ export function weeklyReport({ label = "Business", reviews = [], performance = n
   const sections = {
     rating_delta: ratingDelta(reviews, { days, now, previousSummary, sampleCapped }),
     unreplied_aging: unrepliedAging(reviews, { now }),
+    response_time: responseStats(reviews.map(toCompact), { now, sampleCapped }),
     post_cadence: postCadence(posts, { days, now }),
     completeness_changes: completenessChanges(
       completeness ?? audit, previousCompleteness ?? previousAudit),
@@ -295,6 +298,10 @@ export function weeklyReport({ label = "Business", reviews = [], performance = n
     + aging.buckets.map(b => `${b.label}: ${b.count}`).join(", ")
     + (aging.unknown_date ? `, undated: ${aging.unknown_date}` : "")
     + (aging.oldest ? `; oldest ${aging.oldest.age_days}d (${aging.oldest.stars ?? "?"}★ ${aging.oldest.reviewer || "customer"})` : ""));
+  const resp = sections.response_time;
+  lines.push(resp.measured_replies
+    ? `Reply speed (all fetched reviews): median ${resp.median_response_hours}h, 90% within ${resp.p90_response_hours}h, ${resp.replied_within_24h_pct}% answered in 24h (${resp.measured_replies} measured replies${resp.unmeasured_replies ? `, ${resp.unmeasured_replies} unmeasured` : ""}; edited replies measure to latest edit)${resp.sample_capped ? " [fetched sample only]" : ""}.`
+    : "Reply speed: not measured — no replies with usable timestamps in fetched reviews.");
   lines.push(cad.state === "unknown"
     ? "Posts: not fetched — cadence unknown, not counted as no posts."
     : cad.state === "none" ? "Posts: none found on the profile."

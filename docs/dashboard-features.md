@@ -13,6 +13,7 @@ OpenGBiz includes them at Solo $12 / ₹499. White-label is the agency gate.
 | Area | Status | Notes / next |
 |---|---|---|
 | Reviews inbox: filter/search/sort/star bounds, trend, unreplied | Shipped | Priority sort = low-star unreplied first |
+| Reply speed & ageing: median/p90, % in 24h/72h, ageing buckets | Shipped v2.31 | Reply timestamp is Google's last-update time (edited replies measure to latest edit, labelled); unmeasured counted, never instant |
 | Bulk select, bulk copy drafts, CSV/JSON export | Shipped v2.17 | CSV formula-injection defended; selected or all loaded |
 | Tags / assignee / internal notes / workflow status | Local v2.17 | Per-review, this browser; tenant DB sync planned |
 | Reply templates (en/Hinglish/Hindi) + saved voice | Shipped | Deterministic drafts, guardrails, approval-gated |
