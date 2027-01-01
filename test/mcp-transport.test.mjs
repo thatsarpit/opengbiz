@@ -85,6 +85,9 @@ test("mcp: batch/invalid request -32600, lowercase bearer scheme accepted, 401 c
   assert.equal(r.status, 401);
   assert.match(r.headers.get("www-authenticate") || "", /^Bearer realm=/);
   r = await worker.fetch(new Request("https://gbp.example.com/mcp", { method: "GET" }), env());
+  assert.equal(r.status, 401, "unauthenticated GET gets discovery challenge");
+  r = await worker.fetch(new Request("https://gbp.example.com/mcp",
+    { method: "GET", headers: { authorization: `Bearer ${TOKEN}` } }), env());
   assert.equal(r.status, 405);
   assert.equal(r.headers.get("allow"), "POST");
 });

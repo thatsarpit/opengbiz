@@ -26,7 +26,12 @@ import { insertProposal, getProposal, listProposals, claimProposalDecision, prop
   insertApprovalRecord, consumeApprovalRecord, epochMigrationRequiredError } from "./proposals.mjs";
 import { listPostsOperator, POST_LIST_FILTERS, POST_LIST_SORTS } from "./posts-operator.mjs";
 import { bindingChecklist, checklistText } from "./onboarding-checklist.mjs";
-import { verifyPubsubRequest, createGoogleJwksResolver } from "./pubsub-oidc.mjs";
+import { verifyPubsubRequest, createGoogleJwksResolver, parsePubsubEnvelope } from "./pubsub-oidc.mjs";
+import { handleOAuthRoute, resolveMcpPrincipal, requiredScopeForTool,
+  insufficientScope, oauthConfigured, sha256Hex } from "./oauth.mjs";
+import { resolveScopedPrincipal, assertPrincipalClient, filterScopedClients,
+  issueScopedToken } from "./scoped-tokens.mjs";
+import { snapshotFromReport, saveSnapshot, previousSnapshot, listSnapshots } from "./report-snapshots.mjs";
 import { filterReviews, ratingTrend, REVIEW_FILTERS, REVIEW_SORTS } from "./insights.mjs";
 import { bearerOk, secretConfigured, timingSafeEqualStr, canonicalStringify, redactSecrets,
   isClientId, isAccountName, isLocationName, isAccountLocation, isReviewId, isPostName,
@@ -52,8 +57,8 @@ const WRITE_TOOLS = new Set(["gbp_reply_review","gbp_delete_reply","gbp_create_p
   "gbp_create_media","gbp_upload_media","gbp_delete_media","gbp_update_location","gbp_update_attributes",
   "gbp_set_notifications","gbp_schedule_post","gbp_disconnect_client"]);
 const DESTRUCTIVE_TOOLS = new Set(["gbp_delete_reply","gbp_delete_post","gbp_delete_media","gbp_disconnect_client"]);
-const LOCAL_ONLY_TOOLS = new Set(["gbp_health","gbp_list_clients","gbp_client_status","gbp_token_alerts","gbp_list_proposals","gbp_list_scheduled_posts","gbp_reply_templates"]);
-const INTERNAL_WRITE_TOOLS = new Set(["gbp_set_client_voice","gbp_cancel_scheduled_post","gbp_propose_write"]);
+const LOCAL_ONLY_TOOLS = new Set(["gbp_health","gbp_list_clients","gbp_client_status","gbp_token_alerts","gbp_list_proposals","gbp_list_scheduled_posts","gbp_reply_templates","gbp_list_report_snapshots"]);
+const INTERNAL_WRITE_TOOLS = new Set(["gbp_set_client_voice","gbp_cancel_scheduled_post","gbp_propose_write","gbp_save_report_snapshot"]);
 function toolAnnotations(name) {
   const write = WRITE_TOOLS.has(name) || INTERNAL_WRITE_TOOLS.has(name);
   return { readOnlyHint: !write, destructiveHint: DESTRUCTIVE_TOOLS.has(name),
@@ -98,6 +103,8 @@ const TOOLS = [
   ["gbp_set_notifications","WRITE approval-gated: set Pub/Sub notification topic (events are stored by /pubsub; no alert is sent yet)",{client_id:"string",account:"accounts/{id}",pubsub_topic:"projects/{p}/topics/{t}",approval_id:"string"}],
   ["gbp_propose_write","Propose an exact write payload for human decision (approval queue). Creates a pending proposal only — NOT an approval, nothing executes. A human approves/rejects with the approval token (POST /proposals/{id}/approve|reject); approval mints the usual hash-bound single-use 15-min approval.",{tool:"string",payload:"object",ttl_hours:"number"}],
   ["gbp_list_proposals","List approval-queue proposals (status pending|approved|rejected|expired, optional client_id). Read-only; deciding needs the human-held approval token.",{client_id:"string",status:"string",limit:"number"}],
+  ["gbp_save_report_snapshot","Save a PII-stripped weekly-report snapshot for this client/location so future reports delta against it. Internal write, bearer+audit; demo never persisted.",{client_id:"string",account_location:"string",location:"string",label:"string",days:"number"}],
+  ["gbp_list_report_snapshots","List saved report snapshots for a client (newest first).",{client_id:"string",limit:"number"}],
   ["gbp_disconnect_client","WRITE approval-gated: disconnect a client — revoke its Google grant (best effort), delete the stored refresh token, mark revoked, cancel queued scheduled posts and pending proposals. Reconnect needs a fresh signed connect link.",{client_id:"string",reason:"string",approval_id:"string"}],
 ].map(([name,description,props])=>({name,description,inputSchema:{type:"object",
   properties:Object.fromEntries(Object.entries(props).map(([k,v])=>[k,{type:v==="array"?"array":v==="boolean"?"boolean":v==="number"?"number":v==="object"?"object":"string"}])),
@@ -207,6 +214,10 @@ const limiters = {
   proposals: createRateLimiter({ limit: 60, windowMs: 60e3 }),
   connect: createRateLimiter({ limit: 30, windowMs: 60e3 }),
   pubsub: createRateLimiter({ limit: 120, windowMs: 60e3 }),
+  oauthRegister: createRateLimiter({ limit: 10, windowMs: 3600e3 }),
+  oauthAuthorize: createRateLimiter({ limit: 30, windowMs: 60e3 }),
+  oauthToken: createRateLimiter({ limit: 60, windowMs: 60e3 }),
+  oauthAdmin: createRateLimiter({ limit: 30, windowMs: 60e3 }),
 };
 const clientIp = req => req.headers.get("cf-connecting-ip") || "unknown"; // never trust spoofable XFF
 // Pub/Sub OIDC (opt-in): lazy per-isolate Google JWKS resolver with cache.
@@ -567,7 +578,7 @@ async function validateWriteArgs(env, name, a, { mint = false } = {}) {
   // pre-0007 DB throws migration_required instead of minting unstamped.
   // Execution path needs no stamp — consumeApprovalRecord checks atomically.
   let connectionEpoch = null;
-  if (mint) {
+  if (mint || name === "gbp_schedule_post") {
     const current = await getConnectionEpoch(env, a.client_id);
     if (!current || current.revoked || current.epoch === null)
       throw connectionEpochStaleError(
@@ -594,14 +605,15 @@ function monthRange(a) {
     throw err("invalid_date_range", "start_month/end_month must be YYYY-MM, start<=end, span <=13 months");
   return { start, end };
 }
-async function callTool(env, name, a) {
+async function callTool(env, name, a, principal = { type: "static" }) {
   const started = Date.now();
   a = (a && typeof a === "object" && !Array.isArray(a)) ? a : {};
   try {
     if (!SUPPORTED_TOOLS.has(name)) throw err("unknown_tool", `unknown tool ${String(name).slice(0, 64)}`);
+    assertPrincipalClient(principal, name, a); // scoped tokens: before validate/consume
     if (WRITE_TOOLS.has(name) && isDemo(a.client_id)) throw err("demo_read_only", "demo client is read-only sample data");
-    let mediaNorm = null;
-    if (WRITE_TOOLS.has(name)) { ({ mediaNorm } = await validateWriteArgs(env, name, a)); await consumeApproval(env, name, a); }
+    let mediaNorm = null, scheduleEpoch = null;
+    if (WRITE_TOOLS.has(name)) { ({ mediaNorm, connectionEpoch: scheduleEpoch } = await validateWriteArgs(env, name, a)); await consumeApproval(env, name, a); }
     else if (!isDemo(a.client_id) && isClientId(a.client_id) &&
              (a.account_location || a.location || a.account))
       // M2 reads: a bound client may only read its own account/location(s).
@@ -620,13 +632,14 @@ async function callTool(env, name, a) {
     if (name === "gbp_health") {
       const { results } = await env.DB.prepare("SELECT id,label,created_at,revoked FROM gbp_clients").all();
       out = { ok: true, service: "gbp-api", app: APP_NAME, version: VERSION, time: new Date().toISOString(),
-        clients: results.map(r => ({ id: r.id, label: r.label, revoked: !!r.revoked, ...tokenStatus(env, r) })) }; }
+        clients: filterScopedClients(principal, results).map(r => ({ id: r.id, label: r.label, revoked: !!r.revoked, ...tokenStatus(env, r) })) }; }
     else if (name === "gbp_list_clients") {
       const { results } = await env.DB.prepare("SELECT id,label,google_email,created_at FROM gbp_clients WHERE revoked=0").all();
-      out = [DEMO_CLIENT, ...results.map(r => ({ id: r.id, label: r.label, google_email: r.google_email, ...tokenStatus(env, r) }))]; }
+      out = [...(principal.type === "scoped" ? [] : [DEMO_CLIENT]),
+        ...filterScopedClients(principal, results).map(r => ({ id: r.id, label: r.label, google_email: r.google_email, ...tokenStatus(env, r) }))]; }
     else if (name === "gbp_token_alerts") {
       const { results } = await env.DB.prepare("SELECT id,label,created_at FROM gbp_clients WHERE revoked=0").all();
-      out = { alerts: tokenAlerts(results.map(r => ({ id: r.id, label: r.label, ...tokenStatus(env, r) }))) }; }
+      out = { alerts: tokenAlerts(filterScopedClients(principal, results).map(r => ({ id: r.id, label: r.label, ...tokenStatus(env, r) }))) }; }
     else if (name === "gbp_client_status") {
       needClient();
       if (isDemo(a.client_id)) { out = { ...DEMO_CLIENT, revoked: false, app_status: "demo", token_warning: null }; }
@@ -671,8 +684,14 @@ async function callTool(env, name, a) {
       out = { scheduled_id: a.scheduled_id, cancelled: (r.meta?.changes || 0) > 0 }; }
     else if (name === "gbp_schedule_post") {
       const id = crypto.randomUUID();
-      await env.DB.prepare("INSERT INTO gbp_scheduled_posts(id,client_id,account_location,post_json,publish_at,status) VALUES(?,?,?,?,?,'queued')")
-        .bind(id, a.client_id, a.account_location, JSON.stringify(a.post), new Date(a.publish_at).toISOString()).run();
+      try {
+        await env.DB.prepare("INSERT INTO gbp_scheduled_posts(id,client_id,account_location,post_json,publish_at,status,connection_epoch) VALUES(?,?,?,?,?,'queued',?)")
+          .bind(id, a.client_id, a.account_location, JSON.stringify(a.post), new Date(a.publish_at).toISOString(), scheduleEpoch).run();
+      } catch (e) {
+        if (/no such column|has no column/i.test(String(e?.message || e)))
+          throw err("migration_required", "apply migrations/0010_epoch_pubsub_snapshots.sql before scheduling posts");
+        throw e;
+      }
       out = { scheduled_id: id, status: "queued", publish_at: new Date(a.publish_at).toISOString(),
         note: "Approved at queue time; cron publishes the exact approved payload." }; }
     else if (name === "gbp_propose_write") {
@@ -686,7 +705,9 @@ async function callTool(env, name, a) {
         { status: a.status || null, clientId: a.client_id || null, limit: a.limit });
       if (rows === null) throw err("migration_required",
         "proposals store unavailable: apply migrations/0006_proposals.sql first");
-      out = { proposals: rows, count: rows.length,
+      const visibleRows = principal.type === "scoped"
+        ? rows.filter(r => principal.clientIds.has(r.client_id)) : rows;
+      out = { proposals: visibleRows, count: visibleRows.length,
         note: "Read-only. Approve/reject needs the human-held approval token: POST /proposals/{id}/approve|reject." }; }
     else if (name === "gbp_disconnect_client") {
       // Approval already consumed above (WRITE_TOOLS); payload was hash-bound.
@@ -837,10 +858,42 @@ async function callTool(env, name, a) {
                 if (Array.isArray(media)) photosCount = media.length; } catch { /* unknown */ }
               if (location) completeness = locationCompleteness(location, { photosCount });
             } catch { completeness = null; } }
+          const reportDays = clampInt(a.days, 7, 1, 90);
+          let prevSnap = null;
+          if (!isDemo(a.client_id)) {
+            const cur = await getConnectionEpoch(env, a.client_id).catch(() => null);
+            prevSnap = await previousSnapshot(env, { clientId: a.client_id,
+              accountLocation: needAL(), days: reportDays,
+              connectionEpoch: cur?.epoch ?? null }).catch(() => null);
+          }
           out = weeklyReport({ label: String(a.label || (isDemo(a.client_id) ? DEMO_CLIENT.label : a.client_id)).slice(0, 120),
             reviews, performance, keywords, posts, completeness,
-            sampleCapped: !!reviews.truncated,
-            days: clampInt(a.days, 7, 1, 90) }); break; }
+            previousSummary: prevSnap?.previousSummary || null,
+            previousCompleteness: prevSnap?.previousCompleteness || null,
+            sampleCapped: !!reviews.truncated, days: reportDays });
+          out.snapshot = { previous: prevSnap?.snapshot || null,
+            note: prevSnap ? "Deltas computed against the saved snapshot."
+              : "No previous snapshot in window; save one with gbp_save_report_snapshot." };
+          break; }
+        case "gbp_save_report_snapshot": {
+          if (isDemo(a.client_id)) throw err("demo_read_only", "demo snapshots are never persisted");
+          const al = needAL(), days = clampInt(a.days, 7, 1, 90);
+          const report = await callTool(env, "gbp_weekly_report",
+            { client_id: a.client_id, account_location: al, location: a.location, label: a.label, days }, principal);
+          const cur = await getConnectionEpoch(env, a.client_id).catch(() => null);
+          const snap = snapshotFromReport(report, { clientId: a.client_id, accountLocation: al,
+            location: a.location || null, days, connectionEpoch: cur?.epoch ?? null,
+            sampleCapped: !!report.sample_capped });
+          await saveSnapshot(env, snap);
+          out = { saved: true, snapshot_id: snap.id, captured_at: snap.captured_at,
+            period_end: snap.period_end, rating_avg: snap.rating_avg,
+            completeness_score: snap.completeness_score };
+          break; }
+        case "gbp_list_report_snapshots": {
+          needClient();
+          out = { snapshots: isDemo(a.client_id) ? []
+            : await listSnapshots(env, a.client_id, clampInt(a.limit, 20, 1, 100)) };
+          break; }
         case "gbp_list_posts": out = await c.listPosts(needAL()); break;
         case "gbp_posts_operator": {
           const al = needAL();
@@ -925,7 +978,11 @@ export default {
   async scheduled(event, env, ctx) { // cron: publish due approved scheduled posts + housekeeping
     ctx.waitUntil((async () => {
       await runScheduler(env, { clientFor, audit,
-        checkBinding: (clientId, al) => enforceClientBinding(env, clientId, [al]) });
+        checkBinding: (clientId, al) => enforceClientBinding(env, clientId, [al]),
+        checkEpoch: async clientId => {
+          const cur = await getConnectionEpoch(env, clientId).catch(() => null);
+          return cur && !cur.revoked ? cur.epoch : null;
+        } });
       const dayAgo = new Date(Date.now() - 864e5).toISOString();
       for (const sql of [
         "DELETE FROM gbp_approvals WHERE expires_at<?",
@@ -934,6 +991,12 @@ export default {
         "DELETE FROM gbp_audit_log WHERE created_at<datetime('now','-90 days')",
         "DELETE FROM gbp_proposals WHERE status!='pending' AND decided_at<datetime('now','-90 days')",
         "DELETE FROM gbp_proposals WHERE status='pending' AND expires_at<datetime('now','-90 days')",
+        "DELETE FROM gbp_oauth_pending_auth WHERE expires_at<datetime('now','-1 day')",
+        "DELETE FROM gbp_oauth_codes WHERE expires_at<datetime('now','-1 day')",
+        "DELETE FROM gbp_oauth_access_tokens WHERE expires_at<datetime('now','-1 day')",
+        "DELETE FROM gbp_oauth_clients WHERE source='dcr' AND expires_at IS NOT NULL AND expires_at<datetime('now') AND client_id NOT IN (SELECT client_id FROM gbp_oauth_grants)",
+        "DELETE FROM gbp_scoped_tokens WHERE expires_at<datetime('now','-30 days')",
+        "DELETE FROM gbp_report_snapshots WHERE captured_at<datetime('now','-730 days')",
       ]) { try { const st = env.DB.prepare(sql);
         await (sql.includes("?") ? st.bind(dayAgo) : st).run(); } catch {} }
     })()); },
@@ -942,7 +1005,7 @@ export default {
     const url = new URL(req.url);
     const path = url.pathname;
     const getOnly = ["/connect", "/oauth/callback", "/demo", "/dashboard", "/app", "/docs", "/openapi.json", "/health", "/gbp", "/gbp/privacy"];
-    const postOnly = ["/pubsub", "/approvals", "/connect-link", "/client-bindings", "/mcp"];
+    const postOnly = ["/pubsub", "/approvals", "/connect-link", "/client-bindings", "/scoped-tokens"];
     const proposalAction = path.match(/^\/proposals\/([A-Za-z0-9-]{1,64})\/(approve|reject)$/);
     const disconnectPath = path.match(/^\/clients\/([a-z0-9][a-z0-9-]{0,63})\/disconnect$/);
     if ((proposalAction || disconnectPath) && req.method !== "POST")
@@ -954,6 +1017,45 @@ export default {
     if (postOnly.includes(path) && req.method !== "POST")
       return json({ error: { code: "method_not_allowed", message: "POST only", retryable: false } }, 405, { allow: "POST" });
 
+    const oauthRes = await handleOAuthRoute(req, env,
+      { deriveBits, audit: (c, t, d) => audit(env, c, t, d), limiters,
+        clientIp, now: () => Date.now() });
+    if (oauthRes) return oauthRes;
+    if (path === "/scoped-tokens" || path.startsWith("/scoped-tokens/")) {
+      // Issuance/list/revoke: GLOBAL approval bearer only (never scoped/oauth).
+      const gate = rateGate(limiters.approvals, req) || authGate(req, env, "approval");
+      if (gate) return gate;
+      try {
+        if (path === "/scoped-tokens" && req.method === "POST") {
+          const body = await readJsonBody(req, 16384);
+          const issued = await issueScopedToken(env, body);
+          await audit(env, null, "scoped_token_issued", `${issued.token_id} clients=${issued.client_ids.join(",")}`);
+          return json(issued, 201);
+        }
+        if (path === "/scoped-tokens" && req.method === "GET") {
+          const { results } = await env.DB.prepare(
+            "SELECT token_id,lane,client_ids_json,label,expires_at,revoked_at,last_used_at,created_at FROM gbp_scoped_tokens ORDER BY created_at DESC LIMIT 200").all();
+          return json({ tokens: results || [] });
+        }
+        const revoke = path.match(/^\/scoped-tokens\/([A-Za-z0-9_-]+)\/revoke$/);
+        if (revoke && req.method === "POST") {
+          const r = await env.DB.prepare(
+            "UPDATE gbp_scoped_tokens SET revoked_at=COALESCE(revoked_at,CURRENT_TIMESTAMP) WHERE token_id=?")
+            .bind(revoke[1]).run();
+          if ((r.meta?.changes || 0) !== 1)
+            return json({ error: { code: "unknown_token", message: "unknown scoped token", retryable: false } }, 404);
+          await audit(env, null, "scoped_token_revoked", revoke[1]);
+          return json({ token_id: revoke[1], revoked: true });
+        }
+      } catch (e) {
+        if (e.code === "migration_required" || /no such table/i.test(String(e?.message || e)))
+          return json({ error: { code: "migration_required", message: "apply migrations/0009_scoped_tokens.sql first", retryable: false } }, 503);
+        if (e.code === "invalid_argument")
+          return json({ error: { code: e.code, message: e.message, retryable: false } }, 400);
+        throw e;
+      }
+      return json({ error: { code: "method_not_allowed", message: "GET or POST only", retryable: false } }, 405);
+    }
     const dashboardRes = await handleDashboardRoute(req, env,
       { callTool, clientFor, savedVoice, deriveBits, tokenStatus, audit, enforceClientBinding });
     if (dashboardRes) return dashboardRes;
@@ -1118,29 +1220,70 @@ export default {
           return json({ error: { code: "unauthorized", message: "invalid pubsub secret", retryable: false } }, 401); }
       }
       const body = await readJsonBody(req, 262144);
-      const dataB64 = body?.message?.data;
-      if (typeof dataB64 !== "string" || dataB64.length > 90000)
-        return json({ error: { code: "invalid_argument", message: "message.data required (base64, <=64KB decoded)", retryable: false } }, 400);
-      const messageId = body?.message?.messageId;
-      if (messageId !== undefined && (typeof messageId !== "string" || !messageId || messageId.length > 256))
-        return json({ error: { code: "invalid_argument", message: "message.messageId must be a string <=256 chars", retryable: false } }, 400);
-      let data; try { data = atob(dataB64); } catch {
-        return json({ error: { code: "invalid_argument", message: "message.data must be base64", retryable: false } }, 400); }
-      try { JSON.parse(data); } catch {
-        return json({ error: { code: "invalid_argument", message: "message.data must decode to JSON", retryable: false } }, 400); }
-      // Dedupe on Pub/Sub messageId (unique index, migration 0005). Pre-migration
-      // DBs lack the column: fall back to the legacy insert (no dedupe) rather
-      // than dropping events; a unique-violation is a replay, ack it as deduped.
-      try {
-        await env.DB.prepare("INSERT INTO gbp_events(payload,message_id) VALUES(?,?)")
-          .bind(data.slice(0, 65536), messageId || null).run();
-      } catch (e) {
-        if (/unique|constraint/i.test(String(e.message || e)))
-          return json({ ok: true, deduped: true, message_id: messageId || null });
-        if (!/no such column|has no column/i.test(String(e.message || e))) throw e; // 500: Pub/Sub retries
-        await env.DB.prepare("INSERT INTO gbp_events(payload) VALUES(?)").bind(data.slice(0, 65536)).run();
+      let envelope;
+      try { envelope = parsePubsubEnvelope(body); }
+      catch (e) { return json({ error: { code: "invalid_argument", message: e.message, retryable: false } }, 400); }
+      if (!envelope.dataJson || typeof envelope.dataJson !== "object")
+        return json({ error: { code: "invalid_argument", message: "message.data must decode to JSON", retryable: false } }, 400);
+      const expectedSub = String(env.PUBSUB_EXPECTED_SUBSCRIPTION || "").trim();
+      if (expectedSub && envelope.subscription !== expectedSub) {
+        await audit(env, null, "pubsub_subscription_mismatch", String(envelope.subscription || "none").slice(0, 200));
+        return json({ ok: true, dropped: true, reason: "unexpected_subscription" });
       }
-      return json({ ok: true, message_id: messageId || null }); }
+      const publishMs = envelope.publishTime ? Date.parse(envelope.publishTime) : NaN;
+      const publishValid = Number.isFinite(publishMs) &&
+        publishMs >= Date.now() - 45 * 864e5 && publishMs <= Date.now() + 5 * 60e3;
+      const subscription = envelope.subscription || "relay:unknown";
+      const payloadHash = await sha256Hex(envelope.dataText);
+      const dedupeKey = envelope.messageId
+        ? await sha256Hex(`v1\n${subscription}\n${envelope.messageId}`)
+        : publishValid ? await sha256Hex(`v1\n${subscription}\nnoid\n${envelope.publishTime}\n${payloadHash}`)
+        : null;
+      try {
+        if (dedupeKey) {
+          const row = await env.DB.prepare(`INSERT INTO gbp_events(payload,message_id,dedupe_key,
+            payload_sha256,subscription,publish_time,attributes_json,last_seen_at)
+            VALUES(?,?,?,?,?,?,?,CURRENT_TIMESTAMP)
+            ON CONFLICT(dedupe_key) WHERE dedupe_key IS NOT NULL DO UPDATE SET delivery_count=delivery_count+1,
+              last_seen_at=CURRENT_TIMESTAMP
+            WHERE gbp_events.payload_sha256=excluded.payload_sha256
+            RETURNING delivery_count`)
+            .bind(envelope.dataText.slice(0, 65536), envelope.messageId, dedupeKey, payloadHash,
+              subscription, publishValid ? new Date(publishMs).toISOString() : null,
+              JSON.stringify(envelope.attributes || {}).slice(0, 4096)).first();
+          if (!row) {
+            const existing = await env.DB.prepare(
+              "SELECT payload_sha256 FROM gbp_events WHERE dedupe_key=?").bind(dedupeKey).first()
+              .catch(() => null);
+            if (!existing) throw Object.assign(new Error("no such column: dedupe_key"), {});
+            // same identity, different payload: first write wins, ack (no poison retry)
+            await audit(env, null, "pubsub_payload_conflict", `${subscription} ${envelope.messageId || "noid"}`);
+            return json({ ok: true, deduped: true, conflict: true, message_id: envelope.messageId });
+          }
+          return json({ ok: true, deduped: row.delivery_count > 1,
+            delivery_count: row.delivery_count, message_id: envelope.messageId });
+        }
+        await env.DB.prepare(`INSERT INTO gbp_events(payload,message_id,payload_sha256,subscription,
+          publish_time,attributes_json,last_seen_at) VALUES(?,?,?,?,?,?,CURRENT_TIMESTAMP)`)
+          .bind(envelope.dataText.slice(0, 65536), envelope.messageId, payloadHash, subscription,
+            publishValid ? new Date(publishMs).toISOString() : null,
+            JSON.stringify(envelope.attributes || {}).slice(0, 4096)).run();
+        return json({ ok: true, message_id: envelope.messageId });
+      } catch (e) {
+        if (!/no such column|has no column/i.test(String(e?.message || e))) throw e;
+        // Pre-0010 DB: legacy bare-messageId dedupe, never drop the event.
+        try {
+          await env.DB.prepare("INSERT INTO gbp_events(payload,message_id) VALUES(?,?)")
+            .bind(envelope.dataText.slice(0, 65536), envelope.messageId).run();
+        } catch (e2) {
+          if (/unique|constraint/i.test(String(e2?.message || e2)))
+            return json({ ok: true, deduped: true, message_id: envelope.messageId });
+          if (!/no such column|has no column/i.test(String(e2?.message || e2))) throw e2;
+          await env.DB.prepare("INSERT INTO gbp_events(payload) VALUES(?)")
+            .bind(envelope.dataText.slice(0, 65536)).run();
+        }
+        return json({ ok: true, message_id: envelope.messageId, legacy_dedupe: true });
+      } }
     if (path === "/demo") { const c = demoClient();
       const demoMedia = await c.listMedia().catch(() => null);
       const report = weeklyReport({ label: DEMO_CLIENT.label, reviews: await c.listReviews(),
@@ -1153,7 +1296,7 @@ export default {
       return html(demoDashboardHtml(), { script: true });
     if (path === "/docs") return html(docsHtml(TOOLS));
     if (path === "/openapi.json") return json(openApiJson(TOOLS));
-    if (path === "/health") return json({ ok: true, service: "gbp-api", app: APP_NAME, version: VERSION, time: new Date().toISOString() });
+    if (path === "/health") return json({ ok: true, service: "gbp-api", app: APP_NAME, version: VERSION, oauth_configured: oauthConfigured(env), time: new Date().toISOString() });
     if (path === "/gbp" || path === "/gbp/privacy")
       return html(path.endsWith("privacy") ? PRIVACY_HTML : HOME_HTML);
     if (path === "/approvals") {
@@ -1313,8 +1456,25 @@ export default {
           ...String(env.MCP_ALLOWED_ORIGINS || "").split(",").map(x => x.trim()).filter(Boolean)]);
         if (!allowed.has(origin)) return rpcError(null, -32600, "origin not allowed", 403);
       }
-      const gate = rateGate(limiters.mcp, req) || authGate(req, env, "mcp");
-      if (gate) return gate;
+      const rate = rateGate(limiters.mcp, req); if (rate) return rate;
+      let principal = await resolveMcpPrincipal(req, env,
+        { limiters, clientIp, now: () => Date.now() });
+      if (principal.scopedToken) {
+        try { principal = await resolveScopedPrincipal(env, principal.scopedToken); }
+        catch (e) {
+          if (e.code === "migration_required")
+            return json({ error: { code: "migration_required", message: e.message, retryable: false } }, 503);
+          throw e;
+        }
+        if (!principal) {
+          limiters.authFail.record(clientIp(req));
+          return json({ error: { code: "unauthorized", message: "bearer token required", retryable: false } }, 401,
+            { "www-authenticate": 'Bearer realm="OpenGBiz"' });
+        }
+      }
+      if (principal.error) return principal.error;
+      if (req.method !== "POST")
+        return json({ error: { code: "method_not_allowed", message: "POST only", retryable: false } }, 405, { allow: "POST" });
       const ctype = (req.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
       if (ctype !== "application/json") return rpcError(null, -32600, "content-type must be application/json", 415);
       const accept = req.headers.get("accept");
@@ -1353,7 +1513,10 @@ export default {
           const name = m.params?.name;
           if (typeof name !== "string" || !SUPPORTED_TOOLS.has(name))
             return rpcError(m.id, -32602, `unknown tool ${typeof name === "string" ? name : "(missing)"}`);
-          const out = await callTool(env, name, m.params?.arguments || {});
+          const needed = requiredScopeForTool(name, { WRITE_TOOLS, INTERNAL_WRITE_TOOLS });
+          if (principal.scopes && !principal.scopes.has(needed))
+            return insufficientScope(principal).error;
+          const out = await callTool(env, name, m.params?.arguments || {}, principal);
           const result = { content: [{ type: "text", text: JSON.stringify(out, null, 2) }] };
           if (out && typeof out === "object" && !Array.isArray(out)) result.structuredContent = out;
           return reply(result);
@@ -1370,7 +1533,7 @@ export default {
     const gate = authGate(req, env, "mcp");
     if (gate) return gate;
     return json({ service: "gbp-api", app: APP_NAME, version: VERSION,
-      endpoints: ["/health", "/demo", "/dashboard", "/docs", "/openapi.json", "/gbp", "/gbp/privacy", "/connect", "/oauth/callback", "/mcp", "/approvals", "/connect-link", "/client-bindings", "/proposals", "/proposals/{id}/approve", "/proposals/{id}/reject", "/clients/{id}/disconnect", "/pubsub"] });
+      endpoints: ["/health", "/demo", "/dashboard", "/docs", "/openapi.json", "/gbp", "/gbp/privacy", "/connect", "/oauth/callback", "/mcp", "/approvals", "/connect-link", "/client-bindings", "/proposals", "/proposals/{id}/approve", "/proposals/{id}/reject", "/clients/{id}/disconnect", "/pubsub", "/scoped-tokens", "/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-authorization-server", "/oauth/register", "/oauth/authorize", "/oauth/token", "/oauth/revoke"] });
   } catch (e) {
     if (e.code === "payload_too_large" || e.code === "invalid_json")
       return json({ error: { code: e.code, message: e.message, retryable: false } }, e.code === "payload_too_large" ? 413 : 400);

@@ -6,6 +6,34 @@ semantic versioning. A code release is not a deployment: upgrading a live
 Worker additionally requires the pre-deploy gate in `DEPLOY.md` (migrations
 first, secrets as Secret bindings, distinct approval token).
 
+## [2.12.0] — 2027-01-01
+
+### Added
+- OAuth 2.1 authorization server for MCP clients (off by default, fail
+  closed): RFC 9728/8414 discovery, DCR public clients, PKCE S256, consent
+  gated by a distinct `OAUTH_OPERATOR_TOKEN`, `mcp:read`/`mcp:propose`
+  scopes with 403 step-up, rotating refresh tokens with reuse revocation,
+  RFC 7009 revocation + admin endpoints. No OAuth scope can approve writes.
+  Migration `0008_oauth.sql`. See `docs/oauth.md`.
+- Per-client scoped MCP tokens (`ogb1.…`, migration `0009_scoped_tokens.sql`):
+  issued/revoked with the global approval bearer, enforced per tool call,
+  list surfaces filtered, disconnect always denied.
+- Scheduled-post connection epoch (migration `0010…`): queued posts are
+  epoch-stamped and cancelled by cron after disconnect/reconnect; legacy
+  NULL-epoch rows fail closed.
+- Pub/Sub composite dedupe: `(subscription, messageId)` identity, payload
+  hash conflict detection (first write wins, acked), delivery counts,
+  UTF-8-safe decode, optional `PUBSUB_EXPECTED_SUBSCRIPTION` allowlist.
+- Weekly report snapshots (`gbp_save_report_snapshot`,
+  `gbp_list_report_snapshots`; 38 MCP tools): PII-stripped persisted metrics,
+  previous-period deltas gated on same connection epoch.
+- Executor GBP Manager example with inverted `withApprovals` rule
+  (`examples/executor-gbp-manager/`, prepared, not deployed).
+
+### Changed
+- `GET /mcp` unauthenticated now returns 401 discovery challenge
+  (authenticated still 405). `/health` gains `oauth_configured`.
+
 ## [2.11.0] — 2027-01-01
 
 ### Added

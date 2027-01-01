@@ -56,7 +56,26 @@ const MAX_ATTEMPTS = 3;
 // Google call, so overlapping cron invocations cannot double-publish. A claim
 // stuck >30 min (crashed isolate) becomes reclaimable. Transient Google
 // failures (429/5xx/network) requeue up to MAX_ATTEMPTS; others fail closed.
-export async function runScheduler(env, { clientFor, audit = async () => {}, checkBinding = null } = {}) {
+export async function runScheduler(env, { clientFor, audit = async () => {}, checkBinding = null, checkEpoch = null } = {}) {
+  // Epoch sweep (migration 0010): queued rows stamped under a previous
+  // connection (or legacy NULL) are cancelled before due-selection so they
+  // cannot starve the LIMIT and can never publish after reconnect.
+  if (checkEpoch) {
+    try {
+      const { results: stale } = await env.DB.prepare(
+        `SELECT s.id,s.client_id,s.connection_epoch,c.connection_epoch AS current_epoch,c.revoked
+           FROM gbp_scheduled_posts s LEFT JOIN gbp_clients c ON c.id=s.client_id
+          WHERE s.status='queued' LIMIT 200`).all();
+      for (const r of stale || []) {
+        if (r.connection_epoch === null || r.revoked || r.current_epoch === null ||
+            r.connection_epoch !== r.current_epoch) {
+          await env.DB.prepare("UPDATE gbp_scheduled_posts SET status='cancelled',result=? WHERE id=? AND status='queued'")
+            .bind("cancelled: connection epoch stale (disconnect/reconnect since queue time)", r.id).run();
+          await audit(env, r.client_id, "scheduled_post_epoch_cancelled", String(r.id));
+        }
+      }
+    } catch (e) { if (!/no such column|has no column/i.test(String(e?.message || e))) throw e; }
+  }
   const nowIso = new Date().toISOString();
   const stuckBefore = new Date(Date.now() - 30 * 60e3).toISOString();
   const { results } = await env.DB.prepare(
@@ -81,6 +100,13 @@ export async function runScheduler(env, { clientFor, audit = async () => {}, che
       if (errs.length) throw new Error(`queued post failed re-validation: ${errs.join("; ")}`);
       // Binding may have tightened since queue time: re-check before publishing.
       if (checkBinding) await checkBinding(row.client_id, row.account_location);
+      // Final epoch re-check immediately before the Google call (terminal).
+      if (checkEpoch && row.connection_epoch !== undefined) {
+        const current = await checkEpoch(row.client_id);
+        if (row.connection_epoch === null || current === null || row.connection_epoch !== current)
+          throw Object.assign(new Error("connection epoch stale; post cancelled, re-queue after reconnect"),
+            { code: "connection_epoch_stale" });
+      }
       const c = await clientFor(env, row.client_id);
       const res = await c.createPost(row.account_location, post);
       await env.DB.prepare("UPDATE gbp_scheduled_posts SET status='published',published_at=CURRENT_TIMESTAMP,result=? WHERE id=? AND status='publishing' AND claimed_at=?")
@@ -88,7 +114,8 @@ export async function runScheduler(env, { clientFor, audit = async () => {}, che
       out.push({ id: row.id, status: "published" });
     } catch (e) {
       const attempts = (row.attempts || 0) + 1;
-      const transient = e.status === 429 || e.status >= 500 || e.code === "network";
+      const transient = e.code !== "connection_epoch_stale" &&
+        (e.status === 429 || e.status >= 500 || e.code === "network");
       const msg = redactSecrets(String(e.message || e)).slice(0, 500);
       if (transient && attempts < MAX_ATTEMPTS) {
         const retryAt = new Date(Date.now() + (15 + Math.floor(Math.random()*10)) * 60e3).toISOString();
@@ -96,7 +123,7 @@ export async function runScheduler(env, { clientFor, audit = async () => {}, che
           .bind(retryAt, attempts, msg, row.id, claimStamp).run();
         out.push({ id: row.id, status: "requeued", attempts, error: msg.slice(0, 200) });
       } else {
-        await env.DB.prepare("UPDATE gbp_scheduled_posts SET status='failed',attempts=?,result=? WHERE id=? AND status='publishing' AND claimed_at=?")
+        await env.DB.prepare(`UPDATE gbp_scheduled_posts SET status='${e.code === "connection_epoch_stale" ? "cancelled" : "failed"}',attempts=?,result=? WHERE id=? AND status='publishing' AND claimed_at=?`)
           .bind(attempts, msg, row.id, claimStamp).run();
         out.push({ id: row.id, status: "failed", error: msg.slice(0, 200) });
       }

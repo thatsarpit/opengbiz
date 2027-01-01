@@ -271,7 +271,7 @@ test("body caps, malformed JSON, method restrictions, security headers", async (
   r = await worker.fetch(post("/approvals", APPR, "x".repeat(70000)), e);
   assert.equal(r.status, 413);
   r = await worker.fetch(new Request("https://x/mcp"), e);
-  assert.equal(r.status, 405);
+  assert.equal(r.status, 401, "unauthenticated GET /mcp is a discovery challenge");
   r = await worker.fetch(new Request("https://x/dashboard"), e);
   assert.equal(r.status, 200);
   assert.equal(r.headers.get("x-content-type-options"), "nosniff");

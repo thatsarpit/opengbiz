@@ -175,7 +175,7 @@ test("epoch: pre-0007 DB mint fails closed as 503 migration_required", async () 
 
 test("pubsub: OIDC configured requires OIDC (secret rejected); partial fails closed; secret mode unchanged", async () => {
   const body = { message: { data: Buffer.from(JSON.stringify({ t: 1 })).toString("base64"),
-    messageId: "m1" }, subscription: "projects/p/subscriptions/s" };
+    messageId: "m1" }, subscription: "projects/test-proj/subscriptions/sub-s" };
   // Both OIDC vars + only the shared secret => 401, nothing stored.
   let e = env({ PUBSUB_SECRET: PUB, PUBSUB_OIDC_AUDIENCE: "https://x/pubsub",
     PUBSUB_OIDC_SERVICE_ACCOUNT: "push@example.iam.gserviceaccount.com" });

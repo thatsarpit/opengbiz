@@ -34,7 +34,7 @@ export function canonicalStringify(v, depth = 0) {
 const SECRET_PATTERNS = [
   [/Bearer\s+[A-Za-z0-9._\-+/=]{8,}/gi, "Bearer <redacted>"],
   // key=value / "key": "value" / key: value, incl. pubsub/approval/connect secrets
-  [/\b(access_token|refresh_token|client_secret|id_token|api[_-]?key|password|passwd|authorization|pubsub_secret|approval_bearer_token|mcp_bearer_token|dashboard_bearer_token|token_encryption_key|signing_secret|webhook_secret|secret|token|state|code)\b\s*["']?\s*[:=]\s*["']?[^\s"',}]+/gi, "$1=<redacted>"],
+  [/\b(access_token|refresh_token|client_secret|id_token|api[_-]?key|password|passwd|authorization|pubsub_secret|approval_bearer_token|mcp_bearer_token|dashboard_bearer_token|oauth_operator_token|token_encryption_key|signing_secret|webhook_secret|secret|token|state|code)\b\s*["']?\s*[:=]\s*["']?[^\s"',}]+/gi, "$1=<redacted>"],
   // secrets riding in URLs: ?token=... &state=... ?code=... (OAuth code/state, pubsub token)
   [/([?&](?:token|state|code|secret|api[_-]?key|access_token|refresh_token)=)[^&#\s"']+/gi, "$1<redacted>"],
   [/ya29\.[A-Za-z0-9._\-]+/g, "<redacted>"],
@@ -44,6 +44,8 @@ const SECRET_PATTERNS = [
   [/\bgh[pousr]_[A-Za-z0-9]{20,}\b/g, "<redacted>"], // GitHub tokens
   [/\bsk-[A-Za-z0-9_-]{16,}\b/g, "<redacted>"], // generic API keys
   [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, "<redacted>"],
+  [/\bogb(?:at|rt|ac)_[A-Za-z0-9_-]{8,}\b/g, "<redacted>"],
+  [/\bogb1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, "<redacted>"],
 ];
 export function redactSecrets(s) {
   let out = String(s ?? "");
@@ -231,3 +233,23 @@ export function connectionEpochStaleError(message =
   e.code = "connection_epoch_stale";
   return e;
 }
+
+// --- OAuth redirect URI validation (DCR/authorize). https public FQDN any
+// port, or http loopback only (RFC 8252). No fragment/userinfo/custom scheme.
+export function validateRedirectUri(value) {
+  if (typeof value !== "string" || !value || value.length > 2048 || /\s/.test(value)) return false;
+  let u; try { u = new URL(value); } catch { return false; }
+  if (u.username || u.password || u.hash) return false;
+  const host = u.hostname.toLowerCase().replace(/\.$/, "");
+  const loopback = host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
+  if (u.protocol === "http:") return loopback;
+  if (u.protocol !== "https:" || loopback) return false;
+  if (host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".home.arpa") || host.endsWith(".localhost")) return false;
+  if (isPrivateIpv4(host) || isPrivateIpv6(host)) return false;
+  return host.includes(".") || host.includes(":");
+}
+export const isLoopbackRedirect = value => {
+  try { const h = new URL(value).hostname.toLowerCase();
+    return h === "localhost" || h === "127.0.0.1" || h === "::1" || h === "[::1]"; }
+  catch { return false; }
+};

@@ -3,7 +3,7 @@
 Operator runbook for deploying or upgrading the Worker. Names and placeholders
 only — never paste a real secret value into this file, git, or chat.
 
-Current code: **v2.11.0** (see `CHANGELOG.md`); `/health` reports `2.11.0`
+Current code: **v2.12.0** (see `CHANGELOG.md`); `/health` reports `2.12.0`
 once deployed. A code release is not a deployment — follow the gate below.
 
 > **Pre-deploy gate — all four, every upgrade:**
@@ -109,9 +109,12 @@ npx wrangler d1 migrations list <db> --remote
 | `0005_client_bindings.sql` | client location allowlist + Pub/Sub message dedupe | **No — exactly once** (`ALTER TABLE`s; code runs pre-migration in legacy mode) |
 | `0006_proposals.sql` | approval-queue proposals store (`gbp_proposals`) | Yes (`IF NOT EXISTS`) |
 | `0007_connection_epoch.sql` | connection epoch on clients/approvals/proposals (disconnect/reconnect invalidates prior approvals+proposals) | **No — exactly once** (`ALTER TABLE`s; apply BEFORE v2.10.0 code — mint/approve/consume/connect fail closed with `migration_required` 503 while absent) |
+| `0008_oauth.sql` | OAuth 2.1 AS tables (clients/pending/codes/grants/tokens, hashed) | Yes (`IF NOT EXISTS`); required before enabling OAuth |
+| `0009_scoped_tokens.sql` | per-client scoped MCP tokens (hashed) | Yes (`IF NOT EXISTS`) |
+| `0010_epoch_pubsub_snapshots.sql` | scheduled-post epoch, Pub/Sub composite dedupe, report snapshots | **No — exactly once** (`ALTER TABLE`s; legacy queued posts fail closed and are cancelled by cron — re-queue after applying) |
 
-Apply migrations in filename order `0001` → `0007`; `0003`, `0005` and
-`0007` are run-once (tracked migrations handle this — never re-run them by
+Apply migrations in filename order `0001` → `0010`; `0003`, `0005`,
+`0007` and `0010` are run-once (tracked migrations handle this — never re-run them by
 hand). Never edit or rename a migration that has been applied anywhere —
 tracking is by file name. The Worker degrades honestly pre-`0006`: proposal
 endpoints return `migration_required` (503) and the dashboard approvals view
@@ -174,14 +177,16 @@ in the dashboard: Worker → Settings → Variables and Secrets → Add → type
 | `MCP_ALLOWED_ORIGINS` | Var | Optional | Comma-separated extra browser Origins allowed on `/mcp`. Same-origin always allowed; non-browser agents send no Origin. |
 | `GOOGLE_APP_STATUS` | Var | Optional | `testing` (default) or `production`; token-expiry warnings only. The one value that belongs in `[vars]`. |
 | `DASHBOARD_BEARER_TOKEN` | Secret | For `/app` | Human viewer login for the live read-only dashboard at `/app`. ≥16 chars, **must differ from MCP + approval bearers**; `/app` fails closed (503) until set. Exchanged once for an 8-hour HttpOnly session cookie. |
+| `OAUTH_OPERATOR_TOKEN` | Secret | Optional | Enables the OAuth 2.1 AS for MCP clients (docs/oauth.md). ≥32 chars, distinct from MCP/approval/dashboard tokens, requires `CANONICAL_ORIGIN` + migration `0008`. Consent + admin credential; never give it to an agent. |
+| `PUBSUB_EXPECTED_SUBSCRIPTION` | Var | Optional | When set, `/pubsub` ack-drops deliveries whose subscription differs. |
 
 Rotation notes: rotating `MCP_BEARER_TOKEN`/`APPROVAL_BEARER_TOKEN` is a
 config change on the holder's side only. Rotating `PUBSUB_SECRET` means
 updating whatever sends the header. Switching `/pubsub` between secret and
 OIDC mode is a config change on both sides (Worker vars + subscription);
 there is deliberately no mode that accepts either credential. Rotating `TOKEN_ENCRYPTION_KEY` or the
-Google client secret is covered above. There is no per-user identity or
-multi-token support yet: one MCP bearer, one approval bearer.
+Google client secret is covered above. Scoped MCP tokens and OAuth grants add per-agent identity; approval remains
+one human-held bearer.
 
 Local dev mirrors these names in `.dev.vars` (copy `.dev.vars.example`;
 gitignored, local values only).
@@ -295,7 +300,7 @@ version from `/health`). Rollback restores Worker code; it does **not** undo
 D1 migrations, secret changes, or Google-side settings — re-check secret
 names (§5) and the cron trigger after rolling back.
 
-**Migration reversibility:** migrations 0001–0007 are additive only (new
+**Migration reversibility:** migrations 0001–0010 are additive only (new
 tables, new indexes, columns with defaults). There are no down
 migrations, and none are needed for rollback: the old Worker ignores the new
 tables/columns, so leave the schema in place. Never drop `gbp_` tables to

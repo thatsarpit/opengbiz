@@ -48,7 +48,7 @@ CANONICAL_ORIGIN = ""
 MCP_ALLOWED_ORIGINS = ""
 
 # D1 binding. The code reads env.DB and uses gbp_-prefixed tables only, so:
-#  - Fresh install: create a new D1 (above) and apply migrations 0001-0007.
+#  - Fresh install: create a new D1 (above) and apply migrations 0001-0010.
 #  - Existing/shared D1 (e.g. an account at its D1 database limit): point
 #    database_name/database_id at that existing database instead. The gbp_
 #    tables coexist with other apps' tables; no other table is touched.
@@ -76,3 +76,8 @@ migrations_dir = "migrations"
 #                           the shared secret (both or neither; see DEPLOY.md)
 #   DASHBOARD_BEARER_TOKEN  human viewer login for /app, distinct from both
 #                           bearers above; /app fails closed (503) until set
+#   OAUTH_OPERATOR_TOKEN    optional; enables the OAuth 2.1 AS for MCP
+#                           clients (>=32 chars, distinct from all above,
+#                           requires CANONICAL_ORIGIN + migration 0008)
+#   PUBSUB_EXPECTED_SUBSCRIPTION optional var; when set, /pubsub drops
+#                           deliveries from any other subscription

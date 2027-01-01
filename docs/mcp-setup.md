@@ -87,12 +87,14 @@ stores the token as a secret field:
 ```ts
 import { mcpRouter, mcpHealth } from "apps/mcp";
 // provider: apiKey secret field `token`, hosts: ["<your-worker>"]
-mcpRouter({
-  url: "https://<your-worker>/mcp",
-  account: ctx.app.accounts.service,
-  headers: (account) => ({ Authorization: `Bearer ${account.fields.token}` }),
-  cache: ctx.cache, signal: ctx.signal,
-})
+// See examples/executor-gbp-manager/ for the full prepared app. Approval
+// rule must be inverted vs the generated default (prompt unless
+// readOnlyHint): a destructiveHint-only rule prompts for nothing on
+// servers without hints and under-gates non-destructive writes.
+tools: withApprovals(server, (tool, name) =>
+  name === "gbp_propose_write" || name === "gbp_list_proposals"
+    ? undefined
+    : toolAnnotations(tool)?.readOnlyHint === true ? undefined : always())
 ```
 
 Tool `annotations` (`readOnlyHint`/`destructiveHint`) are advertised on
@@ -105,19 +107,18 @@ same session — the bearer then lives only in those two secret stores.
 
 Any client that accepts a remote URL with static headers works with
 [`examples/mcp-config.json`](../examples/mcp-config.json). OAuth-only
-clients (claude.ai / ChatGPT custom connectors) cannot connect yet — there
-is no OAuth authorization server; that is roadmap, not a config problem.
-We deliberately do not publish `/.well-known/oauth-protected-resource`
-metadata pointing at a non-existent authorization server.
+clients can connect via the built-in OAuth 2.1 authorization server when it
+is enabled — see [oauth.md](oauth.md). Per-client scoped tokens are in
+[client-scoping.md](client-scoping.md).
 
 ## Protocol surface
 
 Legacy handshake era, stateless: `initialize` (negotiates
 `2025-03-26` / `2025-06-18` / `2025-11-25`), `notifications/*` → 202,
-`ping`, `tools/list` (36 tools with annotations), `tools/call`,
+`ping`, `tools/list` (38 tools with annotations), `tools/call`,
 `resources/list` / `prompts/list` (empty). JSON-RPC error codes:
 `-32700` parse, `-32600` invalid request, `-32601` method not found (404),
-`-32602` unknown tool. `GET /mcp` → 405 (no SSE stream). Browser `Origin`
+`-32602` unknown tool. `GET /mcp` → 401 unauthenticated (discovery), 405 authenticated (no SSE stream). Browser `Origin`
 is validated (same-origin or `MCP_ALLOWED_ORIGINS`); unauthenticated
 requests get 401 with a `WWW-Authenticate: Bearer` challenge.
 
