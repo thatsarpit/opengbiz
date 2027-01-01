@@ -59,7 +59,7 @@ it on first use. Then open:
 
 | URL | What you get |
 |---|---|
-| `http://localhost:8787/health` | `{"ok":true,"service":"gbp-api","app":"OpenGBiz","version":"2.13.1",...}` |
+| `http://localhost:8787/health` | `{"ok":true,"service":"gbp-api","app":"OpenGBiz","version":"2.14.0",...}` |
 | `http://localhost:8787/demo` | Sample weekly report JSON (fictional café) |
 | `http://localhost:8787/dashboard` | Dashboard UI on sample data |
 | `http://localhost:8787/docs` | Built-in tool/endpoint docs page |
@@ -332,7 +332,7 @@ set your secrets. The manual path below is short and is the tested shape.
 4. **Deploy and verify.**
    ```sh
    npx wrangler deploy
-   curl -s https://<your-worker>/health   # expect {"ok":true,...,"version":"2.13.1"}
+   curl -s https://<your-worker>/health   # expect {"ok":true,...,"version":"2.14.0"}
    ```
    Then open `/demo` and `/dashboard` on your Worker URL, and register
    `https://<your-worker>/mcp` with the bearer header in your MCP client.
@@ -408,7 +408,7 @@ than trusting a table here.
 
 ## Known limits
 
-Current as of v2.13.1 (2027-01-01). Verified locally with the test suite and
+Current as of v2.14.0 (2027-01-01). Verified locally with the test suite and
 direct demo endpoint/tool exercise; not yet verified against a live public
 deployment.
 
@@ -467,7 +467,7 @@ deployment.
 - [ ] Q&A via Google's Q&A API once enabled/quota-approved (see Known limits)
 - [x] MCP Streamable-HTTP conformance (`ping`/`notifications`, v2.11.0)
 - [ ] Verified third-party client matrix + GET/SSE stream
-- [x] External cron trigger for accounts with no free cron slot (v2.13.1)
+- [x] External cron trigger for accounts with no free cron slot (v2.14.0)
 
 Not planned: fake/gated reviews, email/WhatsApp report sending in core,
 per-location pricing in core.

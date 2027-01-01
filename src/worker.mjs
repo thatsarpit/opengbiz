@@ -23,6 +23,7 @@ import { validatePost, validateScheduledPost, runScheduler } from "./scheduler.m
 import { onboardingStatus, tokenAlerts, validateMedia } from "./onboarding.mjs";
 import { demoDashboardHtml, docsHtml, openApiJson } from "./pages.mjs";
 import { landingHtml } from "./landing.mjs";
+import { startHtml } from "./start.mjs";
 import { handleDashboardRoute } from "./dashboard-api.mjs";
 import { insertProposal, getProposal, listProposals, claimProposalDecision, proposalFloodCheck, MAX_PENDING_PER_CLIENT,
   publicProposal, proposalStatus, PROPOSAL_STATUSES, getConnectionEpoch, assertProposalCurrentEpoch,
@@ -1017,7 +1018,7 @@ export default {
   try {
     const url = new URL(req.url);
     const path = url.pathname;
-    const getOnly = ["/", "/login", "/launches", "/connect", "/oauth/callback", "/demo", "/dashboard", "/app", "/docs", "/openapi.json", "/health", "/gbp", "/gbp/privacy"];
+    const getOnly = ["/", "/start", "/pricing", "/login", "/launches", "/connect", "/oauth/callback", "/demo", "/dashboard", "/app", "/docs", "/openapi.json", "/health", "/gbp", "/gbp/privacy"];
     const postOnly = ["/pubsub", "/approvals", "/connect-link", "/client-bindings", "/scoped-tokens", CRON_PATH];
     const proposalAction = path.match(/^\/proposals\/([A-Za-z0-9-]{1,64})\/(approve|reject)$/);
     const disconnectPath = path.match(/^\/clients\/([a-z0-9][a-z0-9-]{0,63})\/disconnect$/);
@@ -1325,6 +1326,8 @@ export default {
           { photosCount: Array.isArray(demoMedia) ? demoMedia.length : null }) });
       return json({ demo: true, note: "Sample data. No Google account needed. Try MCP tools with client_id=demo, or open /dashboard.", report }); }
     if (path === "/") return html(landingHtml());
+    if (path === "/start") return html(startHtml(url.searchParams.get("plan") || "solo"), { script: true });
+    if (path === "/pricing") return new Response(null, { status: 302, headers: { location: "/#pricing", ...SEC_HEADERS } });
     if (path === "/login" || path === "/launches")
       return new Response(null, { status: 302, headers: { location: "/app", ...SEC_HEADERS } });
     if (path === "/dashboard") // public demo only; real data stays behind MCP bearer
@@ -1571,7 +1574,7 @@ export default {
     const gate = authGate(req, env, "mcp");
     if (gate) return gate;
     return json({ service: "gbp-api", app: APP_NAME, version: VERSION,
-      endpoints: ["/", "/login", "/health", "/demo", "/dashboard", "/docs", "/openapi.json", "/gbp", "/gbp/privacy", "/connect", "/oauth/callback", "/mcp", "/approvals", "/connect-link", "/client-bindings", "/proposals", "/proposals/{id}/approve", "/proposals/{id}/reject", "/clients/{id}/disconnect", "/pubsub", "/scoped-tokens", "/internal/cron/run-scheduled", "/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-authorization-server", "/oauth/register", "/oauth/authorize", "/oauth/token", "/oauth/revoke"] });
+      endpoints: ["/", "/start", "/pricing", "/login", "/health", "/demo", "/dashboard", "/docs", "/openapi.json", "/gbp", "/gbp/privacy", "/connect", "/oauth/callback", "/mcp", "/approvals", "/connect-link", "/client-bindings", "/proposals", "/proposals/{id}/approve", "/proposals/{id}/reject", "/clients/{id}/disconnect", "/pubsub", "/scoped-tokens", "/internal/cron/run-scheduled", "/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-authorization-server", "/oauth/register", "/oauth/authorize", "/oauth/token", "/oauth/revoke"] });
   } catch (e) {
     if (e.code === "payload_too_large" || e.code === "invalid_json")
       return json({ error: { code: e.code, message: e.message, retryable: false } }, e.code === "payload_too_large" ? 413 : 400);

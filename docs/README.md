@@ -11,3 +11,5 @@
 
 Start with the [README](../README.md) for the 5-minute demo. Worked examples
 (curl + MCP config) live in [`examples/`](../examples/).
+
+- [Commercial plan](commercial-plan.md) — hosted pricing, funnel, payments, launch gates.

@@ -1,4 +1,15 @@
 // Product name lives ONLY here (plus package.json/README title) — rename in one place.
 export const APP_NAME = "OpenGBiz";
 export const APP_TAGLINE = "Free, agent-first Google Business Profile management on Cloudflare.";
-export const VERSION = "2.13.1";
+export const VERSION = "2.14.0";
+
+// Commercial constants — single source for landing/start pricing + funnel.
+// Hosted checkout is not live yet; these are published launch prices and the
+// start flow is a WhatsApp/waitlist funnel until payments are approved.
+export const WHATSAPP_NUMBER = "916262812849";
+export const PLANS = [
+  { id: "solo", name: "Solo", usd: 12, inr: 499, locations: 1, blurb: "One location, handled properly." },
+  { id: "growth", name: "Growth", usd: 29, inr: 1199, locations: 5, blurb: "Up to 5 locations in one queue." },
+  { id: "agency", name: "Agency", usd: 79, inr: 3499, locations: 25, blurb: "Up to 25 client locations." },
+];
+export const waLink = (text) => `https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent(text)}`;

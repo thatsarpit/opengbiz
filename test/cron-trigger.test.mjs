@@ -1,4 +1,4 @@
-// External cron trigger (v2.13.1): dedicated token, fail closed, counts only.
+// External cron trigger (v2.14.0): dedicated token, fail closed, counts only.
 import { test } from "node:test"; import assert from "node:assert";
 import worker from "../src/worker.mjs";
 import { cronTokenConfigured, cronCounts, cronStale, CRON_PATH } from "../src/cron.mjs";

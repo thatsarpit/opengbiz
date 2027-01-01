@@ -6,6 +6,19 @@ semantic versioning. A code release is not a deployment: upgrading a live
 Worker additionally requires the pre-deploy gate in `DEPLOY.md` (migrations
 first, secrets as Secret bindings, distinct approval token).
 
+## [2.14.0] — 2027-01-01
+
+### Added
+- Commercial landing v2: buyer-first hero, approval-queue preview (demo
+  data), published hosted pricing ($12/$29/$79, India ₹499/₹1,199/₹3,499),
+  honest comparison and limits, FAQ, WhatsApp funnel, SEO/schema, sticky
+  mobile WhatsApp CTA. Hosted checkout is not live; cohorts confirmed
+  before payment.
+- Self-serve start page at `/start` (plan picker preselected by query,
+  onboarding steps, WhatsApp handoff; stores nothing) and `/pricing`
+  redirect. `docs/commercial-plan.md`: pricing, unit economics, payments,
+  Google/legal gates, launch sequence.
+
 ## [2.13.1] — 2027-01-01
 
 ### Security
