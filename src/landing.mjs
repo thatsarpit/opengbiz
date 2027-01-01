@@ -280,7 +280,7 @@ https://opengbiz.arpitbajpai.io/mcp
 <div class="cta"><a class="btn primary magnetic" href="/start">Start — slot confirmed first</a><a class="btn wa magnetic" href="${WA}">Chat on WhatsApp</a><a class="btn ghost magnetic" href="${GH}">Self-host $0</a></div></div>
 </main>
 <footer><div class="wrap foot"><span>${APP_NAME} v${VERSION} · Open-source Google Business Profile management. Not affiliated with Google or WhatsApp.</span>
-<span><a href="/start">Start</a> · <a href="/dashboard">Demo</a> · <a href="/app">Sign in</a> · <a href="/docs">Docs</a> · <a href="/benchmarks/">Benchmarks</a> · <a href="/switch/">Switch</a> · <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="mailto:${SUPPORT_EMAIL}">${SUPPORT_EMAIL}</a> · <a href="${GH}">GitHub</a></span></div></footer>
+<span><a href="/start">Start</a> · <a href="/dashboard">Demo</a> · <a href="/app">Sign in</a> · <a href="/docs">Docs</a> · <a href="/benchmarks/">Benchmarks</a> · <a href="/try/">Try free</a> · <a href="/switch/">Switch</a> · <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="mailto:${SUPPORT_EMAIL}">${SUPPORT_EMAIL}</a> · <a href="${GH}">GitHub</a></span></div></footer>
 <a class="btn wa sticky-wa" href="${WA}">Chat on WhatsApp — $0 self-host, hosted $12</a>
 <script>
 document.documentElement.classList.add("js");

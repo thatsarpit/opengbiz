@@ -122,7 +122,8 @@ export function privacyHtml(origin) {
 <li><strong>Work product:</strong> draft proposals, approval records, scheduled posts, and weekly-report snapshots with personal data stripped out. Report snapshots are deleted automatically after 730 days.</li>
 <li><strong>Audit log</strong> of actions taken, with secrets redacted.</li>
 </ul>
-<p>Reviews and profile content are fetched from Google when needed rather than warehoused as a copy of your profile. The public demo on this site uses fictional sample data only.</p>
+<p>Reviews and profile content are fetched from Google when needed rather than warehoused as a copy of your profile. The public demo dashboard on this site uses fictional sample data only.</p>
+<p><strong>Free reply-draft tool (/try/):</strong> text you paste there is processed in memory to produce draft replies and is not stored in our database or logged by the app; no AI provider receives it. Your IP address is kept briefly in memory only to rate-limit the tool. Our hosting provider (Cloudflare) may keep standard request logs under its own policies. Please do not paste private customer details — personal details detected in the text are redacted before drafting, but no redaction is perfect.</p>
 
 <h2>Sharing</h2>
 <p>We do not sell or rent personal data. Data is shared only with:</p>
@@ -211,11 +212,11 @@ export function robotsTxt(origin) {
   const base = siteOrigin(origin);
   // Public marketing/legal pages are indexable; the app, API and demo-data
   // dashboard are not search content.
-  return `User-agent: *\nAllow: /$\nAllow: /privacy\nAllow: /terms\nAllow: /start\nAllow: /docs\nAllow: /benchmarks/\nAllow: /switch/\nDisallow: /app\nDisallow: /dashboard\nDisallow: /demo\nDisallow: /mcp\nDisallow: /oauth/\nDisallow: /connect\nDisallow: /api/\nDisallow: /approvals\nDisallow: /proposals\nDisallow: /health\nDisallow: /openapi.json\nDisallow: /offline\nDisallow: /sw.js\nDisallow: /pwa.js\n\nSitemap: ${base}/sitemap.xml\n`;
+  return `User-agent: *\nAllow: /$\nAllow: /privacy\nAllow: /terms\nAllow: /start\nAllow: /docs\nAllow: /benchmarks/\nAllow: /switch/\nAllow: /try/\nDisallow: /app\nDisallow: /dashboard\nDisallow: /demo\nDisallow: /mcp\nDisallow: /oauth/\nDisallow: /connect\nDisallow: /api/\nDisallow: /approvals\nDisallow: /proposals\nDisallow: /health\nDisallow: /openapi.json\nDisallow: /offline\nDisallow: /sw.js\nDisallow: /pwa.js\n\nSitemap: ${base}/sitemap.xml\n`;
 }
 
 export function sitemapXml(origin) {
   const base = siteOrigin(origin);
-  const urls = ["/", "/start", "/privacy", "/terms", "/docs", "/benchmarks/", "/benchmarks/google-review-reply-rate/", "/benchmarks/methodology/", "/switch/", "/switch/from-birdeye/", "/switch/from-podium/", "/switch/from-nicejob/", "/switch/from-gatherup/", "/switch/from-grade-us/"];
+  const urls = ["/", "/start", "/privacy", "/terms", "/docs", "/benchmarks/", "/benchmarks/google-review-reply-rate/", "/benchmarks/methodology/", "/switch/", "/switch/from-birdeye/", "/switch/from-podium/", "/switch/from-nicejob/", "/switch/from-gatherup/", "/switch/from-grade-us/", "/try/"];
   return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.map(p => `  <url><loc>${base}${p}</loc></url>`).join("\n")}\n</urlset>\n`;
 }

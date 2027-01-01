@@ -6,6 +6,24 @@ semantic versioning. A code release is not a deployment: upgrading a live
 Worker additionally requires the pre-deploy gate in `DEPLOY.md` (migrations
 first, secrets as Secret bindings, distinct approval token).
 
+## [2.28.0] — 2027-01-02
+
+### Added
+- Free paste-a-review demo (`/try/` + `POST /api/demo/draft`,
+  `src/demo-draft.mjs`): paste a review, pick stars, get three
+  guardrail-checked reply drafts (warm/professional/short) in
+  English/Hinglish/Hindi, referencing what the reviewer mentioned.
+  Deliberately deterministic — no public AI endpoint, so no
+  denial-of-wallet surface; nothing stored or logged, PII redacted before
+  drafting, serious-allegation warning, strict input validation,
+  20/hour/IP fair-use rate limit, WhatsApp/start funnel after value.
+  In sitemap + robots; landing footer links Try free. Script pages now
+  send CSP `connect-src 'self'` so first-party fetches work.
+  Research: `docs/research/2027-01-02-paste-a-review-demo.md` — incumbents
+  offer no free tool, Gemini is the free baseline, 50% of consumers are
+  put off by generic replies (BrightLocal 2026), so the demo sells
+  guardrails and approval, not generation.
+
 ## [2.27.0] — 2027-01-02
 
 ### Added

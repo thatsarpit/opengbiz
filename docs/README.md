@@ -26,6 +26,7 @@ Start with the [README](../README.md) for the 5-minute demo. Worked examples
 - [MCP registry prep](mcp-registry.md) — registry submission prep and blockers.
 - [Inbuilt AI drafts](ai-draft.md) — Workers AI default, BYOK/MCP, guardrails, cost/reply.
 - [Review requests](review-requests.md) — compliant review link/QR/share kit, no gating or incentives.
+- [Paste-a-review demo research 2027-01-02](research/2027-01-02-paste-a-review-demo.md) — free-tool wedge, Gemini baseline, generic-reply penalty, denial-of-wallet; keep-as-guardrail-demo verdict (live in code at `/try/`).
 - [Benchmark SEO spec](research/2027-01-02-benchmark-seo-spec.md) — reply-rate pages, honest data tiers, publish gates (pages live in code at `/benchmarks/`).
 - [Agency white-label](agency-white-label.md) — branding, client approval links, quorum (foundation gated).
 - [Better Auth merge](better-auth-merge.md) — hosted tenant login plan + gated config foundation.

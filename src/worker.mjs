@@ -38,6 +38,7 @@ import { handlePwaRoute } from "./pwa.mjs";
 import { listTemplatePacks, templatePackBundle } from "./template-packs.mjs";
 import { SWITCHER_PATHS, switcherHtml } from "./switcher-pages.mjs";
 import { listSwitcherVendors } from "./switcher-import.mjs";
+import { parseDemoDraftInput, demoDraft, tryHtml } from "./demo-draft.mjs";
 import { reviewRequestKit, REVIEW_REQUEST_LANGUAGES } from "./review-request.mjs";
 import { handleTenantRoute, handleBillingWebhookRoute } from "./tenant-api.mjs";
 import { tenancyEnabled } from "./tenancy.mjs";
@@ -199,9 +200,9 @@ const json = (o, s = 200, extraHeaders = {}) => new Response(JSON.stringify(o),
   { status: s, headers: { "content-type": "application/json", ...SEC_HEADERS, ...extraHeaders } });
 // CSP: no external resources anywhere. Only the dashboard (first-party inline
 // UI script, all interpolated data escaped) may run inline script.
-const html = (s, { script = false, cache = false } = {}) => new Response(s, { headers: { "content-type": "text/html;charset=utf-8", ...SEC_HEADERS,
+const html = (s, { script = false, cache = false, connect = false } = {}) => new Response(s, { headers: { "content-type": "text/html;charset=utf-8", ...SEC_HEADERS,
   ...(cache ? { "cache-control": "public, max-age=300, stale-while-revalidate=3600" } : {}),
-  "content-security-policy": `default-src 'none'; style-src 'unsafe-inline';${script ? " script-src 'unsafe-inline';" : ""} img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'` } });
+  "content-security-policy": `default-src 'none'; style-src 'unsafe-inline';${script ? " script-src 'unsafe-inline';" : ""}${connect ? " connect-src 'self';" : ""} img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'` } });
 const text = (s, status = 200) => new Response(s,
   { status, headers: { "content-type": "text/plain;charset=utf-8", ...SEC_HEADERS } });
 async function sha256(s) { const h = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
@@ -234,6 +235,7 @@ const limiters = {
   oauthAuthorize: createRateLimiter({ limit: 30, windowMs: 60e3 }),
   oauthToken: createRateLimiter({ limit: 60, windowMs: 60e3 }),
   oauthAdmin: createRateLimiter({ limit: 30, windowMs: 60e3 }),
+  demoDraft: createRateLimiter({ limit: 20, windowMs: 3600e3 }), // public paste-a-review preview
 };
 const clientIp = req => req.headers.get("cf-connecting-ip") || "unknown"; // never trust spoofable XFF
 // Pub/Sub OIDC (opt-in): lazy per-isolate Google JWKS resolver with cache.
@@ -1130,8 +1132,8 @@ export default {
   try {
     const url = new URL(req.url);
     const path = url.pathname;
-    const getOnly = ["/", "/start", "/pricing", "/login", "/launches", "/connect", "/oauth/callback", "/demo", "/dashboard", "/app", "/docs", "/openapi.json", "/health", "/gbp", "/gbp/privacy", "/privacy", "/terms", "/robots.txt", "/sitemap.xml", "/favicon.svg", "/api/pricing", "/api/template-packs", "/api/switcher/vendors", ...BENCHMARK_PATHS, ...SWITCHER_PATHS];
-    const postOnly = ["/api/checkout/razorpay", "/api/webhooks/razorpay", "/pubsub", "/approvals", "/connect-link", "/client-bindings", "/scoped-tokens", CRON_PATH];
+    const getOnly = ["/", "/start", "/pricing", "/login", "/launches", "/connect", "/oauth/callback", "/demo", "/dashboard", "/app", "/docs", "/openapi.json", "/health", "/gbp", "/gbp/privacy", "/privacy", "/terms", "/robots.txt", "/sitemap.xml", "/favicon.svg", "/api/pricing", "/api/template-packs", "/api/switcher/vendors", "/try/", ...BENCHMARK_PATHS, ...SWITCHER_PATHS];
+    const postOnly = ["/api/checkout/razorpay", "/api/webhooks/razorpay", "/api/demo/draft", "/pubsub", "/approvals", "/connect-link", "/client-bindings", "/scoped-tokens", CRON_PATH];
     const proposalAction = path.match(/^\/proposals\/([A-Za-z0-9-]{1,64})\/(approve|reject)$/);
     const disconnectPath = path.match(/^\/clients\/([a-z0-9][a-z0-9-]{0,63})\/disconnect$/);
     if ((proposalAction || disconnectPath) && req.method !== "POST")
@@ -1476,7 +1478,7 @@ export default {
         req.headers.get("x-razorpay-signature"), req.headers.get("x-razorpay-event-id"))); }
       catch (e) { return json({ error: { code: e.code || "internal", message: e.message, retryable: false } },
         e.code === "invalid_signature" ? 401 : /no such table/i.test(String(e.message)) ? 503 : 400); } }
-    if (path === "/") return html(landingHtml(canonicalOrigin(env, url)), { script: true, cache: true });
+    if (path === "/") return html(landingHtml(canonicalOrigin(env, url)), { script: true, cache: true, connect: true }); // landing fetches /api/pricing
     if (path === "/start") return html(startHtml(url.searchParams.get("plan") || "solo"), { script: true });
     if (path === "/pricing") return new Response(null, { status: 302, headers: { location: "/#pricing", ...SEC_HEADERS } });
     if (path === "/login" || path === "/launches")
@@ -1492,6 +1494,18 @@ export default {
         time: new Date().toISOString() }); }
     // Canonical legal pages (exact OAuth consent-screen URLs). Legacy
     // /gbp + /gbp/privacy redirect so there is one homepage/privacy URL.
+    if (path === "/try") return new Response(null, { status: 302, headers: { location: "/try/", ...SEC_HEADERS } });
+    if (path === "/try/") return html(tryHtml(canonicalOrigin(env, url)), { script: true, cache: true, connect: true });
+    if (path === "/api/demo/draft") { // public preview: deterministic, stores/logs nothing, no provider call
+      const gate = rateGate(limiters.demoDraft, req); if (gate) return gate;
+      if (!/^application\/json\b/i.test(req.headers.get("content-type") || ""))
+        return json({ error: { code: "invalid_argument", message: "content-type must be application/json", retryable: false } }, 415);
+      let body; try { body = await readJsonBody(req, 8192); }
+      catch (e) { return json({ error: { code: e.code || "invalid_argument", message: e.message, retryable: false } },
+        e.code === "payload_too_large" ? 413 : 400); }
+      const parsed = parseDemoDraftInput(body);
+      if (!parsed.ok) return json({ error: { code: parsed.code, message: parsed.message, retryable: false } }, 400);
+      return json(demoDraft(parsed.input)); }
     if (path === "/api/switcher/vendors") { // public metadata only; import preview is local CLI, no PII upload
       return json({ vendors: listSwitcherVendors(),
         note: "Preview a competitor CSV locally with scripts/switcher-import-preview.mjs. Importing sends nothing and posts nothing; opted-out contacts stay suppressed and consent must be confirmed before any outreach." }); }
@@ -1666,7 +1680,7 @@ export default {
     const gate = authGate(req, env, "mcp");
     if (gate) return gate;
     return json({ service: "gbp-api", app: APP_NAME, version: VERSION,
-      endpoints: ["/", "/start", "/pricing", "/login", "/health", "/demo", "/dashboard", "/docs", "/openapi.json", "/privacy", "/terms", "/robots.txt", "/sitemap.xml", "/connect", "/oauth/callback", "/mcp", "/approvals", "/connect-link", "/client-bindings", "/proposals", "/proposals/{id}/approve", "/proposals/{id}/reject", "/clients/{id}/disconnect", "/pubsub", "/scoped-tokens", "/internal/cron/run-scheduled", "/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-authorization-server", "/oauth/register", "/oauth/authorize", "/oauth/token", "/oauth/revoke", "/api/tenant/me", "/api/tenant/clients", "/api/tenant/approvals", "/api/tenant/proposals/{id}/approve", "/api/tenant/proposals/{id}/reject", "/api/pricing", "/api/checkout/razorpay", "/api/webhooks/razorpay", "/webhooks/paddle", "/webhooks/razorpay"] });
+      endpoints: ["/", "/start", "/pricing", "/login", "/health", "/demo", "/dashboard", "/docs", "/openapi.json", "/privacy", "/terms", "/robots.txt", "/sitemap.xml", "/connect", "/oauth/callback", "/mcp", "/approvals", "/connect-link", "/client-bindings", "/proposals", "/proposals/{id}/approve", "/proposals/{id}/reject", "/clients/{id}/disconnect", "/pubsub", "/scoped-tokens", "/internal/cron/run-scheduled", "/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-authorization-server", "/oauth/register", "/oauth/authorize", "/oauth/token", "/oauth/revoke", "/api/tenant/me", "/api/tenant/clients", "/api/tenant/approvals", "/api/tenant/proposals/{id}/approve", "/api/tenant/proposals/{id}/reject", "/api/pricing", "/api/checkout/razorpay", "/api/webhooks/razorpay", "/webhooks/paddle", "/webhooks/razorpay", "/try/", "/api/demo/draft"] });
   } catch (e) {
     if (e.code === "payload_too_large" || e.code === "invalid_json")
       return json({ error: { code: e.code, message: e.message, retryable: false } }, e.code === "payload_too_large" ? 413 : 400);
