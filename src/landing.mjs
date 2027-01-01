@@ -231,7 +231,7 @@ ${PLANS.map((p, i) => planCard(p, i === 0)).join("")}
 </section>
 
 <div class="dark reveal" id="agents"><p class="eyebrow">For agents &amp; developers</p><h2>Your agent can run the queue. It still can't approve.</h2>
-<p class="lede">38 MCP tools over Streamable HTTP, OAuth or bearer. Agents read, draft and propose; a human-held token approves. Connect Muse, Codex, Cursor or Executor in minutes.</p>
+<p class="lede">39 MCP tools over Streamable HTTP, OAuth or bearer. Agents read, draft and propose; a human-held token approves. Connect Muse, Codex, Cursor or Executor in minutes.</p>
 <div class="code"><button class="copy" type="button" data-copy="https://opengbiz.arpitbajpai.io/mcp">Copy</button><span class="dim"># MCP endpoint</span>
 https://opengbiz.arpitbajpai.io/mcp
 <span class="dim"># prompt your agent</span>

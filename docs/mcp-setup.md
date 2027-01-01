@@ -115,7 +115,7 @@ is enabled — see [oauth.md](oauth.md). Per-client scoped tokens are in
 
 Legacy handshake era, stateless: `initialize` (negotiates
 `2025-03-26` / `2025-06-18` / `2025-11-25`), `notifications/*` → 202,
-`ping`, `tools/list` (38 tools with annotations), `tools/call`,
+`ping`, `tools/list` (39 tools with annotations), `tools/call`,
 `resources/list` / `prompts/list` (empty). JSON-RPC error codes:
 `-32700` parse, `-32600` invalid request, `-32601` method not found (404),
 `-32602` unknown tool. `GET /mcp` → 401 unauthenticated (discovery), 405 authenticated (no SSE stream). Browser `Origin`

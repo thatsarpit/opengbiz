@@ -6,9 +6,18 @@ semantic versioning. A code release is not a deployment: upgrading a live
 Worker additionally requires the pre-deploy gate in `DEPLOY.md` (migrations
 first, secrets as Secret bindings, distinct approval token).
 
-## [Unreleased]
+## [2.22.0] — 2027-01-02
 
 ### Added
+- Review-request kit (dashboard-features P0): Google-issued
+  `metadata.newReviewUri` link with `writereview?placeid=` fallback
+  (hostile/junk metadata rejected, honest null + reason), same-ask
+  en/Hinglish/Hindi message with anti-gating/incentive lint, WhatsApp/
+  SMS/mail share links and QR payload. MCP `gbp_review_request_kit`
+  (39 tools) + dashboard Review requests section with local-only share
+  log. Prepares only — sends nothing. `docs/review-requests.md`.
+- (Pricing/payments below landed in code at v2.20.0 and deployed with
+  v2.21.0; first changelogged here.)
 - Regional PPP pricing: four bands (A/B/C/D) with charm-rounded local
   price book (`src/pricing.mjs`), `GET /api/pricing` geo preview from
   Cloudflare `cf.country`, landing auto local-currency with manual switch

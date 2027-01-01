@@ -25,6 +25,7 @@ import { bulkDrafts, TEMPLATE_CATALOG } from "./templates.mjs";
 import { listProposals } from "./proposals.mjs";
 import { filterReviews, ratingTrend, REVIEW_FILTERS, REVIEW_SORTS } from "./insights.mjs";
 import { POST_LIST_FILTERS, POST_LIST_SORTS } from "./posts-operator.mjs";
+import { reviewLinkFromLocation, REVIEW_REQUEST_LANGUAGES } from "./review-request.mjs";
 import { tokenAlerts } from "./onboarding.mjs";
 import { secretConfigured, timingSafeEqualStr, redactSecrets, isClientId,
   isAccountLocation, isLocationName, createRateLimiter, signState, verifyState,
@@ -209,8 +210,10 @@ async function api(req, env, deps, url) {
           const locs = await deps.callTool(env, "gbp_list_locations",
             { client_id: id, account: acct.name });
           for (const l of (Array.isArray(locs) ? locs : []))
-            if (isLocationName(l.name)) locations.push({ name: l.name, title: l.title || l.name,
-              account: acct.name, account_location: `${acct.name}/${l.name}` });
+            if (isLocationName(l.name)) { const rl = reviewLinkFromLocation(l);
+              locations.push({ name: l.name, title: l.title || l.name,
+                account: acct.name, account_location: `${acct.name}/${l.name}`,
+                review_url: rl.review_url, review_url_source: rl.source }); }
         } catch (e) { partialErrors.push(partial("locations", e)); }
       }
       return envelope({ client: publicClient(deps, env, row), accounts, locations }, partialErrors);
@@ -329,12 +332,26 @@ async function api(req, env, deps, url) {
             offset: clampInt(url.searchParams.get("offset"), 0, 0, 100000) }));
       } catch (e) { return fail(e); }
     }
+    if (sub === "review-request") {
+      const al = url.searchParams.get("account_location") || "";
+      if (!isAccountLocation(al))
+        return apiError("invalid_argument", "account_location must be accounts/{id}/locations/{id}", 400);
+      const language = url.searchParams.get("language") || "en";
+      if (!REVIEW_REQUEST_LANGUAGES.includes(language))
+        return apiError("invalid_argument", `language must be ${REVIEW_REQUEST_LANGUAGES.join("|")}`, 400);
+      try {
+        await deps.enforceClientBinding(env, id, [al]);
+        await deps.audit?.(env, id, "dashboard_review_request_read", al);
+        return envelope(await deps.callTool(env, "gbp_review_request_kit",
+          { client_id: id, account_location: al, language }));
+      } catch (e) { return fail(e); }
+    }
   }
   return apiError("not_found", "unknown dashboard endpoint", 404);
 }
 
 // --- Live app shell + login (SSR skeleton; data loads from /api/dashboard/*) -
-const SECTIONS = [["overview", "Overview"], ["reviews", "Reviews"], ["approvals", "Approvals"],
+const SECTIONS = [["overview", "Overview"], ["reviews", "Reviews"], ["review-request", "Review requests"], ["approvals", "Approvals"],
   ["clients", "Clients"], ["report", "Weekly report"], ["templates", "Templates & voice"],
   ["onboarding", "Onboarding"], ["scheduled", "Posts"],
   ["settings", "Settings"], ["health", "Health"], ["audit", "Audit log"]];
@@ -426,6 +443,7 @@ export function liveAppHtml() {
         <button type="button" class="btn btn-outline btn-sm" id="bulk-json">Export JSON</button>
         <span class="muted small" id="bulk-count" role="status">0 selected · tags, assignee and notes are this browser only until tenant accounts ship</span></div>
        <div data-reviews-list aria-busy="true">${skeleton(3)}</div>`)}
+    ${section("review-request", "Review requests", "One Google review link, same honest ask for every customer — no gating, no incentives, nothing sent for you", skeleton(1))}
     ${section("approvals", "Approval queue", "Agent proposals awaiting a human decision — approve/reject with the approval token, not from this viewer",
       `<div class="toolbar" role="group" aria-label="Proposal status">
         ${[["pending", "Pending"], ["approved", "Approved"], ["rejected", "Rejected"], ["expired", "Expired"], ["all", "All"]]
@@ -1151,6 +1169,71 @@ async function loadPosts(offset) {
     el.appendChild(errorCard("Posts unavailable: " + e.message, function () { loadPosts(0); })); }
 }
 
+function renderReviewRequest(data) {
+  var el = body("review-request"); if (!el) return; clear(el); setBusy("review-request", false);
+  var card = h("div", "card");
+  if (!data.review_url) {
+    card.appendChild(h("p", null, "No review link yet for this location."));
+    card.appendChild(h("p", "muted small", data.reason || "Google has not populated review metadata for this profile."));
+    el.appendChild(card); return;
+  }
+  card.appendChild(h("p", "muted small", "Source: " + (data.source === "google_new_review_uri"
+    ? "Google-issued link (metadata.newReviewUri)" : "built from Place ID (writereview)")
+    + " · ask every customer the same way; never filter by sentiment or offer anything for a review."));
+  var linkRow = h("div", "row");
+  var a = h("a", null, data.review_url); a.href = data.review_url;
+  a.target = "_blank"; a.rel = "noopener noreferrer"; linkRow.appendChild(a);
+  var copyBtn = h("button", "btn btn-outline btn-sm", "Copy link"); copyBtn.type = "button";
+  copyBtn.addEventListener("click", function () { copyText(data.review_url, copyBtn); });
+  linkRow.appendChild(copyBtn); card.appendChild(linkRow);
+  card.appendChild(h("p", "comment", data.message || ""));
+  var row = h("div", "row");
+  var msgBtn = h("button", "btn btn-outline btn-sm", "Copy message"); msgBtn.type = "button";
+  msgBtn.addEventListener("click", function () { copyText(data.message || "", msgBtn); });
+  row.appendChild(msgBtn);
+  [["WhatsApp", data.share && data.share.whatsapp_url], ["SMS", data.share && data.share.sms_url],
+   ["Email", data.share && data.share.mailto_url]].forEach(function (pair) {
+    if (!pair[1]) return;
+    var link = h("a", "btn btn-outline btn-sm", "Share via " + pair[0]); link.href = pair[1];
+    if (pair[0] === "WhatsApp") { link.target = "_blank"; link.rel = "noopener noreferrer"; }
+    row.appendChild(link);
+  });
+  var langSel = selectOf([["en", "English"], ["hinglish", "Hinglish"], ["hi", "Hindi"]], data.language || "en");
+  langSel.setAttribute("aria-label", "Review request language");
+  langSel.addEventListener("change", function () { loadReviewRequest(langSel.value); });
+  row.appendChild(langSel); card.appendChild(row);
+  card.appendChild(h("p", "muted small",
+    "QR: print a QR of this link for the counter/receipt (payload is the link itself; " +
+    "Google's profile UI also offers one). Sharing log below is this browser only until tenant accounts ship."));
+  var log = lsGet("opengbiz-review-request-log", []);
+  var mine = log.filter(function (e) { return e.client_id === state.clientId &&
+    e.account_location === data.account_location; });
+  var logRow = h("div", "row");
+  logRow.appendChild(h("span", "muted small", mine.length
+    ? "Shared " + mine.length + " time(s) from this browser · last " + mine[mine.length - 1].at.slice(0, 10)
+    : "Not shared from this browser yet."));
+  var markBtn = h("button", "btn btn-ghost btn-sm", "Mark shared"); markBtn.type = "button";
+  markBtn.addEventListener("click", function () {
+    log.push({ client_id: state.clientId, account_location: data.account_location,
+      language: data.language || "en", at: new Date().toISOString() });
+    lsSet("opengbiz-review-request-log", log.slice(-200));
+    toast("Logged as shared (this browser only)."); renderReviewRequest(data);
+  });
+  logRow.appendChild(markBtn); card.appendChild(logRow);
+  el.appendChild(card);
+}
+async function loadReviewRequest(language) {
+  if (!state.clientId || !state.location) return;
+  try {
+    var r = await api("/api/dashboard/clients/" + encodeURIComponent(state.clientId) +
+      "/review-request?account_location=" + encodeURIComponent(state.location.account_location) +
+      "&language=" + encodeURIComponent(language || "en"));
+    renderReviewRequest(r.data);
+  } catch (e) { var el = body("review-request"); clear(el); setBusy("review-request", false);
+    el.appendChild(errorCard("Review requests unavailable: " + e.message,
+      function () { loadReviewRequest(language); })); }
+}
+
 async function loadReviews(offset, append) {
   if (!state.clientId || !state.location) return;
   var list = document.querySelector("[data-reviews-list]");
@@ -1184,14 +1267,14 @@ function renderReviewsInto(holder, res) {
 }
 async function loadClientData() {
   if (!state.clientId || !state.location) {
-    ["overview", "report", "onboarding", "scheduled"].forEach(function (id) { needClient(id, id); });
+    ["overview", "report", "onboarding", "scheduled", "review-request"].forEach(function (id) { needClient(id, id); });
     var list = document.querySelector("[data-reviews-list]"); clear(list);
     list.appendChild(emptyCard(state.clients.length
       ? "Select a client and location above to load reviews."
       : "No clients connected yet — connect a business first."));
     return;
   }
-  ["overview", "report", "onboarding", "scheduled"].forEach(function (id) { setBusy(id, true); });
+  ["overview", "report", "onboarding", "scheduled", "review-request"].forEach(function (id) { setBusy(id, true); });
   var al = encodeURIComponent(state.location.account_location);
   var loc = encodeURIComponent(state.location.name);
   var acct = encodeURIComponent(state.location.account);
@@ -1209,6 +1292,7 @@ async function loadClientData() {
       .catch(function (e) { var el = body("onboarding"); clear(el); setBusy("onboarding", false);
         el.appendChild(errorCard("Onboarding unavailable: " + e.message, loadClientData)); }),
     loadPosts(0),
+    loadReviewRequest("en"),
   ];
   await Promise.allSettled(jobs);
   markUpdated(); announce("Live data loaded for " + state.clientId + ".");
@@ -1226,7 +1310,7 @@ async function selectClient(id, focusHeading) {
     clear(locSelect);
     if (!state.locations.length) {
       locSelect.appendChild(new Option("No locations visible", ""));
-      ["overview", "report", "onboarding", "scheduled"].forEach(function (s) {
+      ["overview", "report", "onboarding", "scheduled", "review-request"].forEach(function (s) {
         var el = body(s); clear(el); setBusy(s, false);
         el.appendChild(emptyCard("No Google locations are visible for this client yet. " +
           "Check the connected account is a Manager on the profile, then refresh.")); });

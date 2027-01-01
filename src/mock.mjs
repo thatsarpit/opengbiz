@@ -24,6 +24,7 @@ export const demoLocation = {
   websiteUri: "https://example.com",
   regularHours: { periods: [{ openDay: "MONDAY", openTime: { hours: 9 }, closeDay: "MONDAY", closeTime: { hours: 22 } }] },
   profile: { description: "" }, // intentionally incomplete so audit shows a real gap
+  metadata: { placeId: "ChIJdemoSamplePlaceId00000" }, // sample only; review link is illustrative
 };
 export const demoMedia = [
   { name: `${DEMO_ACCOUNT_LOCATION}/media/m1`, mediaFormat: "PHOTO", locationAssociation: { category: "EXTERIOR" } },

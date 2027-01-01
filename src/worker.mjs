@@ -34,6 +34,7 @@ import { startHtml } from "./start.mjs";
 import { privacyHtml, termsHtml, robotsTxt, sitemapXml, FAVICON_SVG } from "./legal.mjs";
 import { handleDashboardRoute } from "./dashboard-api.mjs";
 import { handlePwaRoute } from "./pwa.mjs";
+import { reviewRequestKit, REVIEW_REQUEST_LANGUAGES } from "./review-request.mjs";
 import { handleTenantRoute, handleBillingWebhookRoute } from "./tenant-api.mjs";
 import { tenancyEnabled } from "./tenancy.mjs";
 import { billingWebhooksEnabled } from "./billing.mjs";
@@ -70,7 +71,7 @@ function toolAnnotations(name) {
 }
 const OPT = ["approval_id","summary_only","limit","offset","unreplied_only","metrics","account_location",
   "location","label","days","voice","competitors","you","start","end","start_month","end_month","status","update_mask","account",
-  "filter","q","sort","min_stars","max_stars","ttl_hours","reason","topic_type"];
+  "filter","q","sort","min_stars","max_stars","ttl_hours","reason","topic_type","language"];
 const TOOLS = [
   ["gbp_list_clients","List connected clients with token status",{}],
   ["gbp_client_status","Per-client token/health status",{client_id:"string"}],
@@ -91,6 +92,7 @@ const TOOLS = [
   ["gbp_list_posts","List local posts",{client_id:"string",account_location:"string"}],
   ["gbp_posts_operator","Read-only operator view: scheduled queue + published Google posts for one location, merged/filtered/sorted (filter all|scheduled|published|queued|due|publishing|failed|cancelled|live|rejected|processing, sort operator|publish_asc|publish_desc|newest|oldest, q search, topic_type). Counts cover fetched rows only; unknown post state is never shown as live.",{client_id:"string",account_location:"string",filter:"string",sort:"string",status:"string",q:"string",topic_type:"string",limit:"number",offset:"number"}],
   ["gbp_list_media","List profile media",{client_id:"string",account_location:"string"}],
+  ["gbp_review_request_kit","Compliant review-request kit for one location: Google-issued review link (metadata.newReviewUri, else writereview from placeId), same-ask message en/hinglish/hi, share links, QR payload. Prepares only — sends nothing; no star-gating or incentives.",{client_id:"string",account_location:"string",location:"string",language:"string"}],
   ["gbp_list_scheduled_posts","List scheduled-post queue for a client",{client_id:"string",status:"string"}],
   ["gbp_cancel_scheduled_post","Cancel a queued scheduled post (internal queue, bearer+audit)",{client_id:"string",scheduled_id:"string"}],
   ["gbp_reply_review","WRITE approval-gated: reply to review",{client_id:"string",account_location:"string",review_id:"string",comment:"string",approval_id:"string"}],
@@ -933,6 +935,17 @@ async function callTool(env, name, a, principal = { type: "static" }) {
               sampleCapped: !!published?.truncated }) };
           break; }
         case "gbp_list_media": out = await c.listMedia(needAL()); break;
+        case "gbp_review_request_kit": {
+          const al = needAL();
+          if (a.language !== undefined && !REVIEW_REQUEST_LANGUAGES.includes(a.language))
+            throw invalid(`language must be ${REVIEW_REQUEST_LANGUAGES.join("|")}`);
+          const locName = a.location || al.split("/").slice(2).join("/");
+          if (!isLocationName(locName)) throw invalid("location must be locations/{id}");
+          const loc = await c.getLocation(locName, "name,title,metadata");
+          out = { client_id: a.client_id, account_location: al,
+            ...(isDemo(a.client_id) ? { demo: true, note: "Sample location; link is illustrative, not a real profile." } : {}),
+            ...reviewRequestKit(loc, { language: a.language || "en" }) };
+          break; }
         case "gbp_reply_review": out = await c.replyReview(a.account_location, a.review_id, a.comment); break;
         case "gbp_delete_reply": out = await c.deleteReply(a.account_location, a.review_id); break;
         case "gbp_create_post": out = await c.createPost(a.account_location, a.post); break;

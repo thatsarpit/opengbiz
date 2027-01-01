@@ -59,7 +59,7 @@ it on first use. Then open:
 
 | URL | What you get |
 |---|---|
-| `http://localhost:8787/health` | `{"ok":true,"service":"gbp-api","app":"OpenGBiz","version":"2.21.0",...}` |
+| `http://localhost:8787/health` | `{"ok":true,"service":"gbp-api","app":"OpenGBiz","version":"2.22.0",...}` |
 | `http://localhost:8787/demo` | Sample weekly report JSON (fictional café) |
 | `http://localhost:8787/dashboard` | Dashboard UI on sample data |
 | `http://localhost:8787/docs` | Built-in tool/endpoint docs page |
@@ -152,13 +152,13 @@ verified end-to-end client matrix. See also
 
 ## Features
 
-38 MCP tools, grouped by what they do. Writes are approval-gated; reads are not.
+39 MCP tools, grouped by what they do. Writes are approval-gated; reads are not.
 
 | Area | Tools | Notes |
 |---|---|---|
 | Clients & health (read) | `gbp_list_clients`, `gbp_client_status`, `gbp_health`, `gbp_token_alerts`, `gbp_onboarding_status` | Token status, expiry warnings, onboarding + binding checklist (connected/bound/verified/completeness/first sync/approval token; unknown ≠ fail) + next step |
 | Discovery (read) | `gbp_list_accounts`, `gbp_list_locations` | Accounts and locations per connected client |
-| Reviews (read/draft) | `gbp_list_reviews`, `gbp_draft_replies`, `gbp_reply_templates` | Summary + pagination/filter/search/sort, unreplied count, rating trend over fetched reviews (labelled sample-capped); bulk drafts, low-star first, per-client voice/language (en/Hinglish/Hindi) |
+| Reviews (read/draft) | `gbp_list_reviews`, `gbp_draft_replies`, `gbp_reply_templates`, `gbp_review_request_kit` | Compliant review-request kit: Google-issued link, same-ask en/Hinglish/Hindi message, WhatsApp/SMS/mail share links, QR payload; prepares only, sends nothing, no gating/incentives.  Summary + pagination/filter/search/sort, unreplied count, rating trend over fetched reviews (labelled sample-capped); bulk drafts, low-star first, per-client voice/language (en/Hinglish/Hindi) |
 | Insight (read) | `gbp_profile_audit` (incl. completeness score with honest unknown fields), `gbp_competitor_snapshot`, `gbp_performance`, `gbp_search_keywords`, `gbp_weekly_report` | Audit score 0–100 + fixes; weekly report v2 (rating delta, unreplied aging, post cadence, completeness baseline, next actions; unfetched sections report unknown); competitor data is public caller-supplied only, labelled — no scraping |
 | Posts & media (read) | `gbp_list_posts`, `gbp_posts_operator`, `gbp_list_media`, `gbp_list_scheduled_posts` | Operator view merges scheduled queue + published posts per location (filter/sort/search; unknown state never shown as live) |
 | Writes (approval-gated) | `gbp_reply_review`, `gbp_delete_reply`, `gbp_create_post`, `gbp_update_post`, `gbp_delete_post`, `gbp_schedule_post`, `gbp_upload_media`, `gbp_create_media`, `gbp_delete_media`, `gbp_update_location`, `gbp_update_attributes`, `gbp_set_notifications`, `gbp_disconnect_client` | Exact-payload approval, single-use, 15-minute expiry, stamped with the client's connection epoch (migration `0007`): disconnect/reconnect invalidates every prior approval/proposal atomically; disconnect revokes the grant, deletes the stored token, cancels queued posts/proposals |
@@ -332,7 +332,7 @@ set your secrets. The manual path below is short and is the tested shape.
 4. **Deploy and verify.**
    ```sh
    npx wrangler deploy
-   curl -s https://<your-worker>/health   # expect {"ok":true,...,"version":"2.21.0"}
+   curl -s https://<your-worker>/health   # expect {"ok":true,...,"version":"2.22.0"}
    ```
    Then open `/demo` and `/dashboard` on your Worker URL, and register
    `https://<your-worker>/mcp` with the bearer header in your MCP client.
@@ -402,13 +402,13 @@ than trusting a table here.
 |---|---|---|---|
 | Price model | Free, MIT; Cloudflare free tier | Per-location subscription | Free code; you run a server |
 | Deploy | Cloudflare Workers + D1, no server/Docker | SaaS only | Typically Docker + a database server |
-| Agent access | 38 MCP tools, multi-client | AI reply features inside their UI | Varies; MCP support varies |
+| Agent access | 39 MCP tools, multi-client | AI reply features inside their UI | Varies; MCP support varies |
 | Approval safety | Exact-payload hash, single-use, 15-min, separate human token | Approval usually optional/in-app | Approval inbox in some |
 | Reports | Weekly text + structured data via MCP/dashboard | Built-in dashboards | Built-in dashboards |
 
 ## Known limits
 
-Current as of v2.21.0 (2027-01-01). Verified locally with the test suite and
+Current as of v2.22.0 (2027-01-02). Verified locally with the test suite and
 direct demo endpoint/tool exercise; not yet verified against a live public
 deployment.
 

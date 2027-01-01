@@ -246,7 +246,7 @@ test("proposals: reject, expiry, invalid payload, unknown client/proposal", asyn
 
 test("proposals: MCP tools propose/list; dashboard session sees real queue", async () => {
   const e = env(); await seed(e);
-  assert.equal(TOOLS.length, 38);
+  assert.equal(TOOLS.length, 39);
   const made = await callTool(e, "gbp_propose_write",
     { tool: "gbp_reply_review", payload: PAYLOAD });
   assert.equal(made.status, "pending");

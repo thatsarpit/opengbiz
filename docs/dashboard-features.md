@@ -36,7 +36,7 @@ OpenGBiz includes them at Solo $12 / ₹499. White-label is the agency gate.
 | Audit log (redacted, cursor, filter) | Shipped | Per-approver identity planned |
 | Command palette Ctrl-K: sections/clients/actions/export | Shipped | Global review/post search planned |
 | Settings export/import preferences | Export shipped v2.17 | Import planned with validation |
-| Review requests: QR/short link/WhatsApp share | Planned P0 | No star-gating; ask everyone the same way; paid SMS pass-through only |
+| Review requests: QR/short link/WhatsApp share | Shipped v2.22 | Google-issued link or writereview fallback, en/Hinglish/Hindi same-ask copy + lint, local-only share log; paid SMS pass-through only, not built |
 | Competitor snapshot, sentiment/topics | Planned P1 | Growth tier; geo-grid/AI-visibility watch, don't build yet |
 | 100+ site monitoring, citation sync, CRM/phones | Skip | Data-partner cost / different product at this price |
 
@@ -53,7 +53,7 @@ still requires exact-text approval. There is no auto-post setting by design.
 ## Priority order
 
 1. Tenant accounts + synced tags/notes/templates/settings (Better Auth).
-2. Review-request QR/link/WhatsApp share + request log.
+2. ~~Review-request QR/link/WhatsApp share + request log~~ shipped v2.22 (log local-only until tenant accounts).
 3. Posts calendar + recurring; profile editor form UI.
 4. Scheduled report email + negative-review alerts (sender).
 5. Billing entitlements + usage; webhooks/Zapier; light white-label.
