@@ -1,0 +1,16 @@
+# Copy to wrangler.toml, create your own D1, deploy free on Cloudflare.
+# Working name only — rename in src/config.mjs + package.json when final name is chosen.
+name = "opengbiz"
+main = "src/worker.mjs"
+compatibility_date = "2026-12-31"
+[triggers]
+crons = ["*/15 * * * *"]  # publishes due approved scheduled posts
+[[d1_databases]]
+binding = "DB"
+database_name = "opengbiz"
+database_id = "REPLACE_WITH_YOUR_D1_ID"
+# Secrets (wrangler secret put): GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET,
+# MCP_BEARER_TOKEN, APPROVAL_BEARER_TOKEN (separate, human-held, never given
+# to the agent), TOKEN_ENCRYPTION_KEY (base64 32 random bytes),
+# PUBSUB_SECRET (optional; /pubsub disabled until set)
+# Migrations: 0001_init.sql, 0002_features.sql, then 0003_security.sql (before deploy)
