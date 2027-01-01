@@ -973,7 +973,8 @@ function authGate(req, env, kind) { // returns Response on failure, null on succ
   return null;
 }
 const rateGate = (limiter, req) => limiter.check(clientIp(req)) ? null
-  : json({ error: { code: "rate_limited", message: "rate limit exceeded; retry later", retryable: true } }, 429, { "retry-after": "60" });
+  : json({ error: { code: "rate_limited", message: "rate limit exceeded; retry later", retryable: true } }, 429,
+      { "retry-after": String(Math.max(1, Math.ceil((limiter.retryAfterMs?.(clientIp(req)) || 60000) / 1000))) });
 
 async function revokeGoogleToken(token) { // best-effort: never store/keep a rejected grant
   if (!token) return;

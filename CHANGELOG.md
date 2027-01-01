@@ -6,6 +6,23 @@ semantic versioning. A code release is not a deployment: upgrading a live
 Worker additionally requires the pre-deploy gate in `DEPLOY.md` (migrations
 first, secrets as Secret bindings, distinct approval token).
 
+## [2.16.0] — 2027-01-02
+
+### Added
+- Platform architecture + threat model (`docs/architecture.md`): identity
+  lanes, multi-tenant isolation, onboarding, rate limiting/abuse, DR,
+  queues, observability, billing entitlements, honest launch gates.
+- Composite rate limiter (`src/rate-limit.mjs`): per-IP (IPv6 /64) +
+  per-principal + per-tenant policies, all-or-nothing recording, optional
+  Cloudflare Rate Limiting binding gate with per-lane fail modes.
+- Hosted onboarding state machine (`src/onboarding-flow.mjs`):
+  preview-first/pay-before-service funnel, resumable blocked/abandoned
+  states, entitlements, drop-off nudges.
+
+### Fixed
+- `429` responses now carry an accurate computed `Retry-After` instead of
+  a flat 60s (wrong for hourly/10-minute windows).
+
 ## [2.15.0] — 2027-01-02
 
 ### Added

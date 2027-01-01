@@ -119,6 +119,10 @@ export function createRateLimiter({ limit, windowMs }) {
       return (hits.get(String(key || "unknown")) || []).filter(t => now - t < windowMs).length >= limit;
     },
     record(key, now = Date.now()) { this.check(key, now); },
+    retryAfterMs(key, now = Date.now()) {
+      const arr = (hits.get(String(key || "unknown")) || []).filter(t => now - t < windowMs);
+      return arr.length >= limit ? Math.max(1, arr[0] + windowMs - now) : 0;
+    },
     check(key, now = Date.now()) {
       const k = String(key || "unknown");
       let arr = (hits.get(k) || []).filter(t => now - t < windowMs);
