@@ -55,3 +55,13 @@ export function demoClient() {
   };
 }
 export const isDemo = clientId => clientId === "demo";
+// Fictional client roster for the demo dashboard's clients list. Sample only:
+// statuses illustrate connected / onboarding / token-expiring states.
+export const demoClients = [
+  { id: "demo", label: "Demo Café (sample data)", status: "Connected",
+    detail: "1 location · replies approval-gated", rating: 4.14, unreplied: 5, progress: "5/5" },
+  { id: "sample-dental", label: "Sample Dental Studio", status: "Onboarding",
+    detail: "Connect link sent, awaiting Allow click", rating: null, unreplied: null, progress: "1/5" },
+  { id: "sample-salon", label: "Sample Salon & Spa", status: "Token expiring",
+    detail: "Testing-mode token — reconnect or verify the Google app", rating: 4.6, unreplied: 2, progress: "5/5" },
+];

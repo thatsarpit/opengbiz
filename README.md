@@ -34,7 +34,7 @@ several are reported/tracker figures, not public list prices. They change often 
 Public, no auth (on a deployed Worker, or locally via `wrangler dev`):
 ```
 GET /demo        # sample weekly report JSON, fictional café
-GET /dashboard   # same sample data as a read-only dashboard page
+GET /dashboard   # full dashboard UI on sample data (see below)
 ```
 Via MCP (needs the Worker's bearer token — demo data, but `/mcp` itself is authenticated):
 ```
@@ -42,8 +42,21 @@ POST /mcp  Authorization: Bearer <MCP_BEARER_TOKEN>
 {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"gbp_weekly_report","arguments":{"client_id":"demo"}}}
 {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"gbp_list_reviews","arguments":{"client_id":"demo","account_location":"accounts/demo/locations/demo-cafe"}}}
 ```
+## Dashboard
+`GET /dashboard` is a no-build-step product UI served by the Worker itself (inline
+CSS/JS, system fonts, light/dark, responsive, accessible): overview (rating,
+unreplied, audit score, rating distribution), reviews inbox with editable draft
+replies + filters/search, approval queue, clients list, weekly report view
+(metrics, deltas, top searches, copyable report text) and onboarding checklist.
+The public page runs in **demo mode on sample data only** — zero secrets, no
+network calls from the page, and queue Approve/Reject buttons change local demo
+state only. Real approvals still require the human-held approval token via
+`POST /approvals`; real client data stays behind bearer-authenticated MCP tools.
+A standalone screenshot-ready copy is committed as `dashboard-preview.html`
+(regenerate with `node scripts/preview.mjs`).
+
 Demo is read-only sample data: Google writes and `gbp_set_client_voice` for `demo` are
-blocked in code. Verified locally 2027-01-01 (`node --test` 78/78 on v2.4.0 code;
+blocked in code. Verified locally 2027-01-01 (`node --test` 89/89 on v2.6.0 code;
 demo endpoints/tools exercised directly). Not yet verified against a live public
 deployment.
 
@@ -114,7 +127,7 @@ steps below; or use the Deploy to Cloudflare button above.
 1. `cp wrangler.example.toml wrangler.toml` and fill in your own values. The example includes the `*/15 * * * *` cron
    trigger that publishes due approved scheduled posts.
 2. Create D1: `wrangler d1 create opengbiz`, paste its id into `wrangler.toml`, then
-   run ALL migrations against the remote DB (0003+0004 before deploying v2.4.0 code):
+   run ALL migrations against the remote DB (0003+0004 before deploying v2.6.0 code):
    `wrangler d1 execute opengbiz --remote --file=migrations/0001_init.sql`
    `wrangler d1 execute opengbiz --remote --file=migrations/0002_features.sql`
    `wrangler d1 execute opengbiz --remote --file=migrations/0003_security.sql`
@@ -158,7 +171,7 @@ Google does not give Business Profile API access instantly, to anyone. Two separ
    many locations).
 We document this instead of hiding it.
 
-## Known limits (v2.4.0 code, 2027-01-01)
+## Known limits (v2.6.0 code, 2027-01-01)
 - **No email or WhatsApp report/alert sending.** `gbp_weekly_report` returns text +
   structured data via MCP; `/dashboard` shows demo data only. Delivery is up to you.
 - **Weekly report for real clients is reviews-first:** performance/keyword sections only
@@ -168,7 +181,8 @@ We document this instead of hiding it.
   anyone, and there is no polling job (cron only publishes scheduled posts).
 - **Approval = human-held token, not proven human:** the approval bearer is separate
   from the MCP bearer (v2.3.0), but whoever holds it can approve; there is no per-user
-  identity or approval UI in this Worker yet.
+  identity yet, and the dashboard approval queue is a demo/local preview — it cannot
+  create real approvals (that stays `POST /approvals` with the approval token).
 - **Single global MCP bearer:** one agent token can read/write every client (agency-admin
   model). No per-client scoping yet — do not hand the MCP token to clients.
 - **Rate limits are best-effort in-isolate** (auth failures, approvals, connect, pubsub,
@@ -186,7 +200,7 @@ wrangler dev       # local worker (needs Wrangler + wrangler.toml); /demo + /das
                    # (see .dev.vars.example)
 ```
 ## Roadmap
-- Per-client MCP scoping and approval identity/UI
+- Per-client MCP scoping, approval identity, and an authenticated (real-data) dashboard
 - Google Pub/Sub OIDC verification + new-review alerts
 - Normalised performance/keywords in weekly reports
 - Revoke/disconnect tool

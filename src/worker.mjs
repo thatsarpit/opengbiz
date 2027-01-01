@@ -13,11 +13,11 @@ import { profileAudit } from "./audit-profile.mjs";
 import { competitorSnapshot, DEMO_COMPETITORS } from "./competitor.mjs";
 import { validatePost, validateScheduledPost, runScheduler } from "./scheduler.mjs";
 import { onboardingStatus, tokenAlerts, validateMedia } from "./onboarding.mjs";
-import { dashboardHtml, docsHtml, openApiJson } from "./pages.mjs";
+import { demoDashboardHtml, docsHtml, openApiJson } from "./pages.mjs";
 import { bearerOk, secretConfigured, timingSafeEqualStr, canonicalStringify, redactSecrets,
   isClientId, isAccountName, isLocationName, isAccountLocation, isReviewId, isPostName,
   isMediaName, isPubsubTopic, isPublicHttpsUrl, createRateLimiter, signState, verifyState,
-  clampInt } from "./security.mjs";
+  clampInt, findUnsafeUrls } from "./security.mjs";
 const HOME_HTML=`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${APP_NAME}</title></head><body>
 <h1>${APP_NAME}</h1><p>${APP_NAME} helps local businesses and their agency manage Google Business Profiles:
 read and reply to reviews with human approval, publish posts, update profile information, and view performance reports.</p>
@@ -128,8 +128,10 @@ const SEC_HEADERS = { "x-content-type-options": "nosniff", "referrer-policy": "n
   "cache-control": "no-store", "x-frame-options": "DENY" };
 const json = (o, s = 200) => new Response(JSON.stringify(o),
   { status: s, headers: { "content-type": "application/json", ...SEC_HEADERS } });
-const html = s => new Response(s, { headers: { "content-type": "text/html;charset=utf-8", ...SEC_HEADERS,
-  "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" } });
+// CSP: no external resources anywhere. Only the dashboard (first-party inline
+// UI script, all interpolated data escaped) may run inline script.
+const html = (s, { script = false } = {}) => new Response(s, { headers: { "content-type": "text/html;charset=utf-8", ...SEC_HEADERS,
+  "content-security-policy": `default-src 'none'; style-src 'unsafe-inline';${script ? " script-src 'unsafe-inline';" : ""} img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'` } });
 const text = (s, status = 200) => new Response(s,
   { status, headers: { "content-type": "text/plain;charset=utf-8", ...SEC_HEADERS } });
 async function sha256(s) { const h = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
@@ -201,6 +203,25 @@ const LOCATION_MASK_FIELDS = new Set(["title","phoneNumbers","websiteUri","regul
 const POST_MASK_FIELDS = new Set(["summary","callToAction","media","event","offer","topicType","alertType","languageCode"]);
 // All write validation happens BEFORE the approval is consumed, so a malformed
 // or ghost-client payload never burns a human's approval.
+// Human-readable, redacted preview of exactly what an approval authorizes.
+function approvalPreview(tool, p) {
+  const clip = s => redactSecrets(String(s ?? "")).replace(/\s+/g, " ").slice(0, 280);
+  switch (tool) {
+    case "gbp_reply_review": return `reply to review ${p.review_id}: "${clip(p.comment)}"`;
+    case "gbp_delete_reply": return `delete reply on review ${p.review_id}`;
+    case "gbp_create_post": case "gbp_schedule_post":
+      return `${p.post?.topicType || "STANDARD"} post "${clip(p.post?.summary)}"${p.publish_at ? ` at ${p.publish_at}` : ""}${p.post?.callToAction?.url ? ` CTA ${clip(p.post.callToAction.url)}` : ""}`;
+    case "gbp_update_post": return `update post ${p.post_name} fields ${clip(p.update_mask || "all")}: "${clip(p.post?.summary)}"`;
+    case "gbp_delete_post": return `delete post ${p.post_name}`;
+    case "gbp_create_media": case "gbp_upload_media":
+      return `upload ${clip(p.media?.locationAssociation?.category || p.media?.category || "photo")} from ${clip(p.media?.sourceUrl || p.media?.source_url)}`;
+    case "gbp_delete_media": return `delete media ${p.media_name}`;
+    case "gbp_update_location": return `patch ${p.location} fields ${clip(p.update_mask)}: ${clip(JSON.stringify(p.patch))}`;
+    case "gbp_update_attributes": return `patch ${p.location} attributes ${(p.attributes || []).map(x => x.name).join(",")}`;
+    case "gbp_set_notifications": return `set Pub/Sub alerts on ${p.account} to ${clip(p.pubsub_topic)}`;
+    default: return clip(JSON.stringify(p));
+  }
+}
 async function validateWriteArgs(env, name, a) {
   if (!isClientId(a.client_id)) throw invalid("client_id must be a lowercase slug");
   const row = await env.DB.prepare("SELECT id FROM gbp_clients WHERE id=? AND revoked=0").bind(a.client_id).first();
@@ -244,12 +265,17 @@ async function validateWriteArgs(env, name, a) {
         throw invalid(`update_mask must list only: ${[...LOCATION_MASK_FIELDS].join(",")}`);
       if (a.patch.websiteUri !== undefined && !isPublicHttpsUrl(a.patch.websiteUri))
         throw invalid("patch.websiteUri must be a public https URL");
+      { const bad = findUnsafeUrls(a.patch, "patch");
+        if (bad.length) throw invalid(`unsafe URL in ${bad.join(", ")}: public https only`); }
       break; }
     case "gbp_update_attributes": {
       if (!isLocationName(a.location)) throw invalid("location must be locations/{id}");
       if (!Array.isArray(a.attributes) || !a.attributes.length || a.attributes.length > 50 ||
           !a.attributes.every(x => x && typeof x.name === "string" && /^attributes\/[A-Za-z0-9_]+$/.test(x.name)))
         throw invalid("attributes must be 1-50 items named attributes/{name}");
+      if (JSON.stringify(a.attributes).length > 16384) throw invalid("attributes over 16KB");
+      { const bad = findUnsafeUrls(a.attributes, "attributes");
+        if (bad.length) throw invalid(`unsafe URL in ${bad.join(", ")}: public https only`); }
       break; }
     case "gbp_set_notifications":
       if (!isAccountName(a.account)) throw invalid("account must be accounts/{id}");
@@ -502,24 +528,33 @@ export default {
       const existing = await clientRow(env, client_id);
       if (existing && !existing.revoked && body?.reconnect !== true)
         return json({ error: { code: "already_connected", message: "client already connected; pass reconnect:true to mint a reconnect link", retryable: false } }, 409);
+      const expected_email = body?.expected_email ? String(body.expected_email).trim().toLowerCase() : null;
+      if (expected_email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(expected_email))
+        return json({ error: { code: "invalid_argument", message: "expected_email must be a valid email", retryable: false } }, 400);
       await env.DB.prepare("UPDATE gbp_connect_nonces SET used=1 WHERE client_id=? AND used=0").bind(client_id).run();
-      const ttlH = clampInt(body?.ttl_hours, 24, 1, 168);
+      const ttlH = clampInt(body?.ttl_hours, 24, 1, 72); // capability link: cap 72h, default 24h
       const exp = Date.now() + ttlH * 36e5, nonce = crypto.randomUUID();
       await env.DB.prepare("INSERT INTO gbp_connect_nonces(nonce_hash,client_id,expires_at) VALUES(?,?,?)")
         .bind(await sha256(nonce), client_id, new Date(exp).toISOString()).run();
       const state = await signState(await deriveBits(env, "gbp-connect-state-v1"),
-        { client_id, label, nonce, exp });
+        { client_id, label, nonce, exp, ...(expected_email ? { expected_email } : {}) });
       return json({ connect_url: `${url.origin}/connect?state=${encodeURIComponent(state)}`,
         client_id, expires_at: new Date(exp).toISOString(),
-        note: "Send this link to the client. Signed, expiring, single-use: it cannot be retargeted to another client or replayed." }); }
+        expected_email, note: "Send this link to the client. Signed, expiring (max 72h), single-use: it cannot be retargeted to another client or replayed." + (expected_email ? " Bound to expected_email: a different Google account is rejected." : " Pass expected_email to bind it to one Google account.") }); }
     if (path === "/connect") {
       const gate = rateGate(limiters.connect, req); if (gate) return gate;
       const state = url.searchParams.get("state") || "";
       const verified = await verifyState(await deriveBits(env, "gbp-connect-state-v1"), state);
       if (!verified || !isClientId(verified.client_id))
         return text("This connect link is invalid or expired. Ask for a fresh link.", 400);
+      const live = await env.DB.prepare(
+        "SELECT nonce_hash FROM gbp_connect_nonces WHERE nonce_hash=? AND client_id=? AND used=0 AND expires_at>?")
+        .bind(await sha256(verified.nonce || ""), verified.client_id, new Date().toISOString()).first();
+      if (!live) return text("This connect link was already used or replaced. Ask for a fresh link.", 400);
+      const scope = verified.expected_email ? `${SCOPE} openid email` : SCOPE;
       const p = new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, redirect_uri: `${url.origin}/oauth/callback`,
-        response_type: "code", scope: SCOPE, access_type: "offline", prompt: "consent", state });
+        response_type: "code", scope, access_type: "offline", prompt: "consent", state,
+        ...(verified.expected_email ? { login_hint: verified.expected_email } : {}) });
       return Response.redirect(`https://accounts.google.com/o/oauth2/v2/auth?${p}`, 302); }
     if (path === "/oauth/callback") {
       const gate = rateGate(limiters.connect, req); if (gate) return gate;
@@ -537,6 +572,13 @@ export default {
         return json({ error: { code: "oauth_exchange_failed",
           message: "no refresh token returned; revoke app access in the Google account and retry with a fresh connect link",
           retryable: false } }, 400);
+      if (verified.expected_email) { // link bound to one Google account
+        let who = {}; try { const ur = await fetch("https://openidconnect.googleapis.com/v1/userinfo",
+          { headers: { authorization: `Bearer ${j.access_token || ""}` }, signal: AbortSignal.timeout(10000) });
+          if (ur.ok) who = await ur.json(); } catch {}
+        if (!who.email || who.email_verified === false ||
+            String(who.email).toLowerCase() !== String(verified.expected_email).toLowerCase())
+          return text("This connect link is bound to a different Google account. Sign in with the invited account or ask for a fresh link.", 403); }
       // Single-use: consume the nonce atomically before storing anything.
       const consumed = await env.DB.prepare(
         "UPDATE gbp_connect_nonces SET used=1 WHERE nonce_hash=? AND client_id=? AND used=0 AND expires_at>?")
@@ -554,7 +596,10 @@ export default {
       const gate = rateGate(limiters.pubsub, req); if (gate) return gate;
       if (!secretConfigured(env.PUBSUB_SECRET))
         return json({ error: { code: "pubsub_disabled", message: "PUBSUB_SECRET is not set; /pubsub is disabled", retryable: false } }, 503);
-      const presented = req.headers.get("x-pubsub-secret") || url.searchParams.get("token") || "";
+      // Header only: a ?token= secret leaks into logs/history. Reject query tokens outright.
+      if (url.searchParams.has("token"))
+        return json({ error: { code: "unauthorized", message: "pubsub secret must be sent in the x-pubsub-secret header, not the URL", retryable: false } }, 401);
+      const presented = req.headers.get("x-pubsub-secret") || "";
       if (!timingSafeEqualStr(presented, env.PUBSUB_SECRET)) {
         limiters.authFail.record(clientIp(req));
         return json({ error: { code: "unauthorized", message: "invalid pubsub secret", retryable: false } }, 401); }
@@ -569,11 +614,8 @@ export default {
     if (path === "/demo") { const c = demoClient();
       const report = weeklyReport({ label: DEMO_CLIENT.label, reviews: await c.listReviews(), performance: await c.performance(), keywords: await c.searchKeywords() });
       return json({ demo: true, note: "Sample data. No Google account needed. Try MCP tools with client_id=demo, or open /dashboard.", report }); }
-    if (path === "/dashboard") { const c = demoClient(); const reviews = await c.listReviews();
-      return html(dashboardHtml({
-        report: weeklyReport({ label: DEMO_CLIENT.label, reviews, performance: await c.performance(), keywords: await c.searchKeywords() }),
-        audit: profileAudit({ location: await c.getLocation(), media: await c.listMedia(), posts: await c.listPosts(), reviews }),
-        drafts: bulkDrafts(reviews, { business_name: "Demo Café" }) })); }
+    if (path === "/dashboard") // public demo only; real data stays behind MCP bearer
+      return html(demoDashboardHtml(), { script: true });
     if (path === "/docs") return html(docsHtml(TOOLS));
     if (path === "/openapi.json") return json(openApiJson(TOOLS));
     if (path === "/health") return json({ ok: true, service: "gbp-api", app: APP_NAME, version: VERSION, time: new Date().toISOString() });
@@ -595,8 +637,9 @@ export default {
         .bind(id, await sha256(canonicalStringify({ tool, payload })), new Date(Date.now() + 15 * 60e3).toISOString()).run();
       await audit(env, payload.client_id, "approval_created", tool);
       const target = payload.account_location || payload.location || payload.post_name || payload.media_name || payload.account || null;
-      return json({ approval_id: id, expires_in_minutes: 15, tool, client_id: payload.client_id, target,
-        summary: `${tool} for client ${payload.client_id}${target ? ` on ${target}` : ""} — verify this is the intended business before the agent executes.` }); }
+      const preview = approvalPreview(tool, payload);
+      return json({ approval_id: id, expires_in_minutes: 15, tool, client_id: payload.client_id, target, preview,
+        summary: `${tool} for client ${payload.client_id}${target ? ` on ${target}` : ""}: ${preview} — verify this is the intended business + exact content before the agent executes.` }); }
     if (path === "/mcp") { // MCP Streamable HTTP (JSON-RPC)
       const gate = rateGate(limiters.mcp, req) || authGate(req, env, "mcp");
       if (gate) return gate;

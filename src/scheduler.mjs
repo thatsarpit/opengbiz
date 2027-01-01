@@ -1,7 +1,7 @@
 // Posts scheduler queue. A post is approval-gated AT QUEUE TIME (exact payload
 // hash consumed then); the cron handler later publishes the already-approved
 // payload. No unapproved post can enter the queue.
-import { isPublicHttpsUrl, isAccountLocation, redactSecrets } from "./security.mjs";
+import { isPublicHttpsUrl, isAccountLocation, redactSecrets, findUnsafeUrls } from "./security.mjs";
 export const POST_TYPES = ["STANDARD", "EVENT", "OFFER", "ALERT"];
 const CTA_TYPES = ["BOOK", "ORDER", "SHOP", "LEARN_MORE", "SIGN_UP", "CALL"];
 export function validatePost(post) {
@@ -24,7 +24,9 @@ export function validatePost(post) {
     else for (const m of post.media)
       if (!isPublicHttpsUrl(m?.sourceUrl)) errors.push("every media sourceUrl must be a public https URL");
   }
-  return errors;
+  // Nested offer/event/cta/media URLs: no javascript:/data:/http:/private targets.
+  for (const p of findUnsafeUrls(post)) errors.push(`${p} must be a public https URL`);
+  return [...new Set(errors)];
 }
 export function validateScheduledPost(post = {}, publishAt) {
   const errors = validatePost(post);

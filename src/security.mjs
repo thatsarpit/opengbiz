@@ -32,11 +32,17 @@ export function canonicalStringify(v, depth = 0) {
 
 const SECRET_PATTERNS = [
   [/Bearer\s+[A-Za-z0-9._\-+/=]{8,}/gi, "Bearer <redacted>"],
-  [/\b(access_token|refresh_token|client_secret|id_token|api[_-]?key|password|authorization)\b\s*["':=]+\s*"?[^\s"',}]+/gi, "$1=<redacted>"],
+  // key=value / "key": "value" / key: value, incl. pubsub/approval/connect secrets
+  [/\b(access_token|refresh_token|client_secret|id_token|api[_-]?key|password|passwd|authorization|pubsub_secret|approval_bearer_token|mcp_bearer_token|token_encryption_key|signing_secret|webhook_secret|secret|token|state|code)\b\s*["']?\s*[:=]\s*["']?[^\s"',}]+/gi, "$1=<redacted>"],
+  // secrets riding in URLs: ?token=... &state=... ?code=... (OAuth code/state, pubsub token)
+  [/([?&](?:token|state|code|secret|api[_-]?key|access_token|refresh_token)=)[^&#\s"']+/gi, "$1<redacted>"],
   [/ya29\.[A-Za-z0-9._\-]+/g, "<redacted>"],
   [/1\/\/[A-Za-z0-9._\-]{10,}/g, "<redacted>"],
   [/GOCSPX-[A-Za-z0-9._\-]+/g, "<redacted>"],
   [/AIza[A-Za-z0-9._\-]{10,}/g, "<redacted>"],
+  [/\bgh[pousr]_[A-Za-z0-9]{20,}\b/g, "<redacted>"], // GitHub tokens
+  [/\bsk-[A-Za-z0-9_-]{16,}\b/g, "<redacted>"], // generic API keys
+  [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, "<redacted>"],
 ];
 export function redactSecrets(s) {
   let out = String(s ?? "");
@@ -149,6 +155,24 @@ export async function verifyState(rawKey, token, now = Date.now()) {
   try { obj = JSON.parse(new TextDecoder().decode(unb64url(payload))); } catch { return null; }
   if (!obj || typeof obj !== "object" || !Number.isFinite(obj.exp) || obj.exp <= now) return null;
   return obj;
+}
+// Deep-scan a caller payload for URL-bearing values. Nested offer/event/
+// attribute/location fields must not smuggle javascript:/data:/http:/private
+// URLs past the top-level checks. Returns offending paths (empty = clean).
+const URL_KEY = /(url|uri|link|href|website|source)$/i;
+export function findUnsafeUrls(value, path = "", depth = 0, out = []) {
+  if (depth > 12 || out.length > 20) return out;
+  if (typeof value === "string") {
+    const v = value.trim();
+    const looksUrl = /^[a-z][a-z0-9+.-]*:/i.test(v) || /^www\./i.test(v) || v.startsWith("//");
+    const keyIsUrl = URL_KEY.test(path.split(".").pop() || "");
+    if ((looksUrl || keyIsUrl) && v && !isPublicHttpsUrl(v)) out.push(path || "(root)");
+    return out;
+  }
+  if (Array.isArray(value)) { value.forEach((x, i) => findUnsafeUrls(x, `${path}[${i}]`, depth + 1, out)); return out; }
+  if (value && typeof value === "object")
+    for (const [k, x] of Object.entries(value)) findUnsafeUrls(x, path ? `${path}.${k}` : k, depth + 1, out);
+  return out;
 }
 export const clampInt = (v, def, min, max) => {
   const n = Math.trunc(Number(v));

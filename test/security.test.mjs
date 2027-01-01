@@ -14,6 +14,9 @@ function fakeDb() {
       if (/FROM gbp_clients WHERE id=\?/.test(sql))
         return tables.clients.find(c => c.id === this.args[0] &&
           (!/revoked=0/.test(sql) || !c.revoked)) || null;
+      if (/FROM gbp_connect_nonces/.test(sql))
+        return tables.nonces.find(n => n.nonce_hash === this.args[0] && n.client_id === this.args[1] &&
+          !n.used && n.expires_at > this.args[2]) || null;
       if (/FROM gbp_client_voice/.test(sql)) return tables.voice.find(v => v.client_id === this.args[0]) || null;
       return null; },
     async all() {
@@ -35,6 +38,9 @@ function fakeDb() {
         if (r) r.used = 1; return { meta: { changes: r ? 1 : 0 } }; }
       else if (/INSERT INTO gbp_connect_nonces/.test(sql))
         tables.nonces.push({ nonce_hash: this.args[0], client_id: this.args[1], expires_at: this.args[2], used: 0 });
+      else if (/UPDATE gbp_connect_nonces SET used=1 WHERE client_id/.test(sql)) {
+        let n=0; for (const x of tables.nonces) if (x.client_id===this.args[0] && !x.used){x.used=1;n++;}
+        return { meta:{changes:n} }; }
       else if (/UPDATE gbp_connect_nonces SET used=1/.test(sql)) {
         const r = tables.nonces.find(x => x.nonce_hash === this.args[0] && x.client_id === this.args[1] &&
           !x.used && x.expires_at > this.args[2]);
@@ -242,8 +248,11 @@ test("pubsub: disabled without secret, wrong secret 401, right secret stores, ba
   const e = env({ PUBSUB_SECRET: "pubsub-secret-value-123" });
   r = await worker.fetch(post("/pubsub", null, body), e);
   assert.equal(r.status, 401);
-  r = await worker.fetch(new Request("https://x/pubsub?token=pubsub-secret-value-123",
+  r = await worker.fetch(new Request("https://x/pubsub?token=whatever",
     { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }), e);
+  assert.equal(r.status, 401); // query-string secret rejected even if correct
+  r = await worker.fetch(new Request("https://x/pubsub",
+    { method: "POST", headers: { "x-pubsub-secret": "pubsub-secret-value-123", "content-type": "application/json" }, body: JSON.stringify(body) }), e);
   assert.equal(r.status, 200);
   assert.equal(e.DB.tables.events.length, 1);
   r = await worker.fetch(new Request("https://x/pubsub", { method: "POST",
@@ -378,4 +387,64 @@ test("round2: approvals validate payload and echo target", async () => {
   assert.equal(r.status, 200);
   const j = await r.json();
   assert.equal(j.client_id, "c1"); assert.match(j.summary, /intended business/);
+});
+
+test("round3: nested offer/attribute/location URLs validated", async () => {
+  assert.ok(validatePost({ summary: "Sale now on", topicType: "OFFER",
+    offer: { redeemOnlineUrl: "javascript:alert(1)" } }).length);
+  assert.ok(validatePost({ summary: "Sale now on", topicType: "OFFER",
+    offer: { redeemOnlineUrl: "http://169.254.169.254/latest" } }).length);
+  assert.ok(validatePost({ summary: "Event soon", event: { title: "X", schedule: {} },
+    callToAction: { actionType: "BOOK", url: "https://example.com/book" } }).length === 0);
+  const e = env(); e.DB.tables.clients.push({ id: "c1", label: "C1", revoked: 0 });
+  const appr = payload => worker.fetch(post("/approvals", APPR, payload), e);
+  let r = await appr({ tool: "gbp_update_attributes", payload: { client_id: "c1", location: "locations/2",
+    attributes: [{ name: "attributes/url_book", values: [{ url: "data:text/html,hi" }] }] } });
+  assert.equal(r.status, 400);
+  r = await appr({ tool: "gbp_update_location", payload: { client_id: "c1", location: "locations/2",
+    update_mask: "websiteUri", patch: { websiteUri: "https://example.com", metadata: { mapsUri: "http://localhost/admin" } } } });
+  assert.equal(r.status, 400);
+});
+
+test("round3: redaction covers query secrets, github/sk keys, generic secret=", () => {
+  const out = redactSecrets("GET /pubsub?token=abc123secret&x=1 state=xyz789 code=authcode1 " +
+    "pubsub_secret=hunter2value ghp_1234567890abcdefghij sk-1234567890abcdefgh");
+  for (const leak of ["abc123secret", "xyz789", "authcode1", "hunter2value", "ghp_1234", "sk-1234"])
+    assert.ok(!out.includes(leak), leak);
+});
+
+test("round3: approval preview shows exact content, redacted", async () => {
+  const e = env(); e.DB.tables.clients.push({ id: "c1", label: "C1", revoked: 0 });
+  const r = await worker.fetch(post("/approvals", APPR, { tool: "gbp_reply_review",
+    payload: { client_id: "c1", account_location: "accounts/1/locations/2", review_id: "r1",
+      comment: "Thank you for visiting us" } }), e);
+  assert.equal(r.status, 200);
+  const j = await r.json();
+  assert.match(j.preview, /Thank you for visiting us/);
+  assert.match(j.summary, /intended business/);
+});
+
+test("round3: connect link ttl capped 72h, expected_email binds account", async () => {
+  const e = env();
+  let r = await worker.fetch(post("/connect-link", APPR,
+    { client_id: "c9", ttl_hours: 9999, expected_email: "Owner@Example.com" }), e);
+  assert.equal(r.status, 200);
+  const j = await r.json();
+  assert.ok(Date.parse(j.expires_at) - Date.now() <= 72 * 36e5 + 60e3);
+  assert.equal(j.expected_email, "owner@example.com");
+  const state = new URL(j.connect_url).searchParams.get("state");
+  r = await worker.fetch(new Request(j.connect_url), e);
+  assert.equal(r.status, 302);
+  assert.match(decodeURIComponent(r.headers.get("location")), /login_hint=owner@example\.com/);
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async url => String(url).includes("userinfo")
+    ? { ok: true, json: async () => ({ email: "someone-else@example.com", email_verified: true }) }
+    : { ok: true, json: async () => ({ refresh_token: "rt", access_token: "at" }) };
+  try {
+    r = await worker.fetch(new Request(`https://x/oauth/callback?code=abc&state=${encodeURIComponent(state)}`), e);
+    assert.equal(r.status, 403);
+    assert.equal(e.DB.tables.clients.length, 0);
+  } finally { globalThis.fetch = realFetch; }
+  r = await worker.fetch(post("/connect-link", APPR, { client_id: "c10", expected_email: "not-an-email" }), e);
+  assert.equal(r.status, 400);
 });

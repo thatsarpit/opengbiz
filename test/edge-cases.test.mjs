@@ -21,6 +21,9 @@ function fakeDb() {
       if (/FROM gbp_clients WHERE id=\? AND revoked=0/.test(sql)) return tables.clients.find(c => c.id === this.args[0] && !c.revoked) || null;
       if (/FROM gbp_clients WHERE id=\?/.test(sql)) return tables.clients.find(c => c.id === this.args[0]) || null;
       if (/FROM gbp_approvals/.test(sql)) return tables.approvals.find(x => x.id === this.args[0]) || null;
+      if (/FROM gbp_connect_nonces/.test(sql))
+        return tables.nonces.find(n => n.nonce_hash === this.args[0] && n.client_id === this.args[1] &&
+          !n.used && n.expires_at > this.args[2]) || null;
       if (/FROM gbp_client_voice/.test(sql)) return tables.voice.find(v => v.client_id === this.args[0]) || null;
       return null; },
     async all() {
@@ -44,6 +47,9 @@ function fakeDb() {
         if (r) r.used = 1; return { meta: { changes: r ? 1 : 0 } }; }
       else if (/INSERT INTO gbp_connect_nonces/.test(sql))
         tables.nonces.push({ nonce_hash: this.args[0], client_id: this.args[1], expires_at: this.args[2], used: 0 });
+      else if (/UPDATE gbp_connect_nonces SET used=1 WHERE client_id/.test(sql)) {
+        let n=0; for (const x of tables.nonces) if (x.client_id===this.args[0] && !x.used){x.used=1;n++;}
+        return { meta:{changes:n} }; }
       else if (/UPDATE gbp_connect_nonces SET used=1/.test(sql)) {
         const r = tables.nonces.find(x => x.nonce_hash === this.args[0] && x.client_id === this.args[1] &&
           !x.used && x.expires_at > this.args[2]);
