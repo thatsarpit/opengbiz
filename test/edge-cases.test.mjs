@@ -242,7 +242,7 @@ test("approval creation: validates tool/payload, sets ~15min expiry", async () =
 test("auth: missing/wrong/malformed bearer rejected on /mcp and /approvals", async () => {
   const e = env();
   for (const headers of [{}, { authorization: "Bearer wrong-token-value" }, { authorization: "test-mcp-bearer-token" },
-      { authorization: "Bearer" }, { authorization: "bearer test-mcp-bearer-token" }]) {
+      { authorization: "Bearer" }]) {
     for (const path of ["/mcp", "/approvals", "/unknown-path"]) {
       const r = await worker.fetch(new Request(`https://x${path}`, { method: "POST", headers, body: "{}" }), e);
       assert.equal(r.status, 401, `${path} ${JSON.stringify(headers)}`);
@@ -295,13 +295,15 @@ test("mcp: initialize/tools-list/unknown-method/parse-error shapes", async () =>
     assert.ok(!("page_token" in t.inputSchema.properties), `${t.name} must not advertise unimplemented page_token`);
   }
   const unknown = await mcp(e, { jsonrpc: "2.0", id: 3, method: "nope" });
+  assert.equal(unknown.status, 404);
   assert.equal(unknown.json.error.code, -32601);
   const parse = await mcp(e, "{not json");
   assert.equal(parse.status, 400);
-  assert.equal(parse.json.error.code, "invalid_json");
+  assert.equal(parse.json.error.code, -32700);
   const noParams = await mcp(e, { jsonrpc: "2.0", id: 4, method: "tools/call" });
-  assert.equal(noParams.json.result.isError, true);
-  assert.equal(noParams.json.result.structuredContent.error.code, "unknown_tool");
+  assert.equal(noParams.json.error.code, -32602);
+  const badTool = await mcp(e, { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "nope" } });
+  assert.equal(badTool.json.error.code, -32602);
 });
 test("mcp: tool success + structured tool errors (code/message/retryable)", async () => {
   const e = env();

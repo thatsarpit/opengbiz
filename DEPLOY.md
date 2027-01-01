@@ -3,7 +3,7 @@
 Operator runbook for deploying or upgrading the Worker. Names and placeholders
 only — never paste a real secret value into this file, git, or chat.
 
-Current code: **v2.10.0** (see `CHANGELOG.md`); `/health` reports `2.10.0`
+Current code: **v2.11.0** (see `CHANGELOG.md`); `/health` reports `2.11.0`
 once deployed. A code release is not a deployment — follow the gate below.
 
 > **Pre-deploy gate — all four, every upgrade:**
@@ -170,6 +170,8 @@ in the dashboard: Worker → Settings → Variables and Secrets → Add → type
 | `PUBSUB_SECRET` | Secret | Optional | Enables `POST /pubsub` in shared-secret mode (503 until set, ≥16 chars). Header-only: `x-pubsub-secret`. Ignored when OIDC mode is configured (below). See §6. |
 | `PUBSUB_OIDC_AUDIENCE` | Var/Secret | Optional, with next | Expected `aud` of Google's Pub/Sub push OIDC token (the audience configured on the push subscription, or the push endpoint URL). Setting it (or the next var) switches `/pubsub` to OIDC-required mode. |
 | `PUBSUB_OIDC_SERVICE_ACCOUNT` | Var/Secret | Optional, with previous | Push subscription service-account email; the token's verified `email` claim must equal it. **Both or neither:** only one set ⇒ `/pubsub` fails closed (503 `pubsub_oidc_misconfigured`); both set ⇒ the shared secret is never accepted. |
+| `CANONICAL_ORIGIN` | Var | Optional | Canonical https origin for OAuth redirect + connect links when an alias domain also serves the Worker. Unset = request origin. Invalid value fails connect paths closed. |
+| `MCP_ALLOWED_ORIGINS` | Var | Optional | Comma-separated extra browser Origins allowed on `/mcp`. Same-origin always allowed; non-browser agents send no Origin. |
 | `GOOGLE_APP_STATUS` | Var | Optional | `testing` (default) or `production`; token-expiry warnings only. The one value that belongs in `[vars]`. |
 | `DASHBOARD_BEARER_TOKEN` | Secret | For `/app` | Human viewer login for the live read-only dashboard at `/app`. ≥16 chars, **must differ from MCP + approval bearers**; `/app` fails closed (503) until set. Exchanged once for an 8-hour HttpOnly session cookie. |
 

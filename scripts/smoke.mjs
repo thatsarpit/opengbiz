@@ -85,7 +85,7 @@ async function request(fetchImpl, opts, path, init = {}) {
   const text = await res.text();
   let json = null;
   try { json = JSON.parse(text); } catch { /* HTML endpoints */ }
-  return { status: res.status, text, json };
+  return { status: res.status, text, json, location: res.headers?.get?.("location") || null };
 }
 
 const postJson = (body, token) => ({
@@ -134,13 +134,18 @@ export async function runSmoke(opts, { env = {}, fetchImpl = fetch } = {}) {
   });
 
   await check("app-login", async () => {
+    // Healthy contract: unauthenticated GET /app = 401 + login page HTML
+    // (browsers render it, auth is required). 503 + login page means the
+    // dashboard token is misconfigured. Anything else is a failure.
     const r = await request(fetchImpl, opts, "/app");
-    if (r.status === 200 && /(sign in|log ?in|password|token)/i.test(r.text))
-      return ["pass", "GET /app serves a login page"];
-    if ([301, 302, 303, 307, 308].includes(r.status)) return ["pass", `GET /app redirects (${r.status})`];
-    if ([401, 404].includes(r.status) && !opts.expectApp)
-      return ["warn", `GET /app -> ${r.status} (authenticated dashboard missing; expected since v2.7.0 — use --expect-app to require it)`];
-    return ["fail", `GET /app -> ${r.status}${opts.expectApp ? "" : " (not a login page)"}`];
+    const isLogin = /id="login-form"/.test(r.text) && /Sign in/.test(r.text);
+    if (r.status === 401 && isLogin)
+      return ["pass", "GET /app serves login page (401, auth required)"];
+    if (r.status === 503 && isLogin)
+      return ["fail", "/app -> 503: DASHBOARD_BEARER_TOKEN unset, <16 chars, or not distinct from MCP/approval tokens"];
+    if (r.status === 404 && !opts.expectApp)
+      return ["warn", "GET /app -> 404 (authenticated dashboard missing; expected pre-v2.7.0 — use --expect-app to require it)"];
+    return ["fail", `GET /app -> ${r.status}${r.location ? ` -> ${r.location}` : ""} (expected 401 login page)`];
   });
 
   const mcpToken = env.MCP_BEARER_TOKEN || "";
@@ -158,6 +163,20 @@ export async function runSmoke(opts, { env = {}, fetchImpl = fetch } = {}) {
       const missing = ["gbp_health", "gbp_weekly_report", "gbp_reply_review"].filter(n => !names.has(n));
       if (missing.length) return ["fail", `tools/list missing: ${missing.join(", ")}`];
       return ["pass", `${tools.length} tools listed`];
+    });
+    await check("mcp-handshake", async () => {
+      const init = await request(fetchImpl, opts, "/mcp",
+        postJson({ jsonrpc: "2.0", id: 3, method: "initialize",
+          params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "smoke", version: "1" } } }, mcpToken));
+      if (init.status !== 200 || !init.json?.result?.protocolVersion)
+        return ["fail", `initialize -> ${init.status}`];
+      const note = await request(fetchImpl, opts, "/mcp",
+        postJson({ jsonrpc: "2.0", method: "notifications/initialized" }, mcpToken));
+      if (note.status !== 202) return ["fail", `notifications/initialized -> ${note.status}, expected 202`];
+      const ping = await request(fetchImpl, opts, "/mcp",
+        postJson({ jsonrpc: "2.0", id: 4, method: "ping" }, mcpToken));
+      if (ping.status !== 200 || !ping.json?.result) return ["fail", `ping -> ${ping.status}`];
+      return ["pass", `initialize ${init.json.result.protocolVersion}, notification 202, ping ok`];
     });
   }
 

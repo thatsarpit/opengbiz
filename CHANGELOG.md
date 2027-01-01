@@ -6,6 +6,29 @@ semantic versioning. A code release is not a deployment: upgrading a live
 Worker additionally requires the pre-deploy gate in `DEPLOY.md` (migrations
 first, secrets as Secret bindings, distinct approval token).
 
+## [2.11.0] — 2027-01-01
+
+### Added
+- MCP Streamable HTTP conformance (legacy handshake era): protocol-version
+  negotiation (`2025-03-26`/`2025-06-18`/`2025-11-25`), `notifications/*`
+  → 202, `ping`, empty `resources/list`/`prompts/list`, JSON-RPC error
+  codes (`-32700`/`-32600`/`-32601` 404/`-32602`), `Origin` validation
+  (`MCP_ALLOWED_ORIGINS`), content-type/accept checks, `WWW-Authenticate`
+  challenge, tool `annotations` + titles, `structuredContent` on object
+  results, initialize `instructions` stating the approval gate.
+- `CANONICAL_ORIGIN` var: OAuth redirect + connect links always use the
+  canonical host when an alias domain also serves the Worker.
+- Per-client MCP setup docs (Muse, Codex, Cursor, Claude Code,
+  Executor mcpRouter) and `docs/cron-scheduler.md` (Workers Free cron-limit
+  workarounds, external-trigger endpoint design).
+
+### Fixed
+- Smoke `--expect-app`: healthy `/app` is 401 + login page (was expecting
+  200, could never pass); 503 now names the dashboard-token
+  misconfiguration. Smoke also verifies the MCP handshake
+  (initialize/notification 202/ping) when a token is provided.
+- Bearer scheme matching is case-insensitive (RFC 9110).
+
 ## [2.10.0] — 2027-01-01
 
 ### Security

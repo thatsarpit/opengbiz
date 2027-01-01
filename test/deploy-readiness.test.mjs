@@ -30,22 +30,28 @@ const jsonRes = (obj, status = 200) =>
 function healthyRoutes() {
   return {
     "/health": jsonRes({ ok: true, app: "OpenGBiz", version: "2.6.0" }),
-    "/mcp": init => init.headers.authorization
-      ? jsonRes({ result: { tools: [{ name: "gbp_health" }, { name: "gbp_weekly_report" }, { name: "gbp_reply_review" }] } })
-      : jsonRes({ error: { code: "unauthorized" } }, 401),
+    "/mcp": init => {
+      if (!init.headers.authorization) return jsonRes({ error: { code: "unauthorized" } }, 401);
+      const body = JSON.parse(init.body);
+      if (body.method === "initialize") return jsonRes({ result: { protocolVersion: "2025-06-18" } });
+      if (body.method === "notifications/initialized") return new Response(null, { status: 202 });
+      if (body.method === "ping") return jsonRes({ result: {} });
+      return jsonRes({ result: { tools: [{ name: "gbp_health" }, { name: "gbp_weekly_report" }, { name: "gbp_reply_review" }] } });
+    },
     "/approvals": jsonRes({ error: { code: "unauthorized" } }, 401),
     "/dashboard": new Response("<h1>Dashboard</h1> Demo mode — Sample data", { status: 200 }),
-    "/app": new Response("unauthorized", { status: 401 }),
+    "/app": new Response('<form id="login-form"><button>Sign in</button></form>', { status: 401 }),
   };
 }
 
-test("smoke: healthy deployment passes, /app absence warns", async () => {
+test("smoke: healthy deployment passes incl. 401 login page + MCP handshake", async () => {
   const opts = parseArgs(["--base-url", "https://x.example", "--expect-version", "2.6.0", "--require-token"]);
   const { ok, results } = await runSmoke(opts, {
     env: { MCP_BEARER_TOKEN: "t".repeat(20) }, fetchImpl: fakeFetch(healthyRoutes()),
   });
   assert.equal(ok, true, JSON.stringify(results));
-  assert.equal(results.find(r => r.name === "app-login").status, "warn");
+  assert.equal(results.find(r => r.name === "app-login").status, "pass");
+  assert.equal(results.find(r => r.name === "mcp-handshake").status, "pass");
 });
 
 test("smoke: wrong version, missing token, and --expect-app fail", async () => {
@@ -58,7 +64,20 @@ test("smoke: wrong version, missing token, and --expect-app fail", async () => {
   assert.equal(r.ok, false);
   r = await runSmoke(parseArgs([...base, "--expect-app"]),
     { env: { MCP_BEARER_TOKEN: "t".repeat(20) }, fetchImpl: fakeFetch(healthyRoutes()) });
+  assert.equal(r.ok, true, JSON.stringify(r.results)); // 401+login is healthy
+  const noApp = healthyRoutes(); noApp["/app"] = new Response("not found", { status: 404 });
+  r = await runSmoke(parseArgs([...base, "--expect-app"]),
+    { env: { MCP_BEARER_TOKEN: "t".repeat(20) }, fetchImpl: fakeFetch(noApp) });
   assert.equal(r.ok, false);
+  r = await runSmoke(parseArgs(base),
+    { env: { MCP_BEARER_TOKEN: "t".repeat(20) }, fetchImpl: fakeFetch(noApp) });
+  assert.equal(r.results.find(x => x.name === "app-login").status, "warn");
+  const badApp = healthyRoutes();
+  badApp["/app"] = new Response('<form id="login-form">Sign in</form>', { status: 503 });
+  r = await runSmoke(parseArgs([...base, "--expect-app"]),
+    { env: { MCP_BEARER_TOKEN: "t".repeat(20) }, fetchImpl: fakeFetch(badApp) });
+  assert.equal(r.ok, false);
+  assert.match(r.results.find(x => x.name === "app-login").detail, /DASHBOARD_BEARER_TOKEN/);
 });
 
 test("smoke: 503 on unauthenticated checks points at secret config", async () => {

@@ -24,3 +24,7 @@ PUBSUB_SECRET=
 PUBSUB_OIDC_AUDIENCE=
 PUBSUB_OIDC_SERVICE_ACCOUNT=
 GOOGLE_APP_STATUS=testing
+# Optional alias-domain canonical origin (https, no path); empty = request origin:
+CANONICAL_ORIGIN=
+# Optional comma-separated extra browser Origins for /mcp:
+MCP_ALLOWED_ORIGINS=

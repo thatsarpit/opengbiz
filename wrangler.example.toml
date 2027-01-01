@@ -22,6 +22,8 @@ workers_dev = true
 # in the same Cloudflare account). If you use one, the OAuth redirect URI and
 # every client-facing link must use this origin, not workers.dev:
 # routes = [{ pattern = "gbp.example.com", custom_domain = true }]
+# Alias domains may be added as extra custom domains for the dashboard/API;
+# keep ONE canonical origin above for OAuth/connect links.
 
 # Publishes due, human-approved scheduled posts + housekeeping (expiry and
 # 90-day event/audit cleanup). Do not remove: scheduled posts never publish
@@ -36,6 +38,14 @@ crons = ["*/15 * * * *"]
 # as testing (7-day refresh-token warning).
 [vars]
 GOOGLE_APP_STATUS = "testing"
+# CANONICAL_ORIGIN: set when an alias domain also serves this Worker. OAuth
+# redirect + connect links always use this https origin (the one registered
+# in Google Cloud). Empty/unset = request origin.
+CANONICAL_ORIGIN = ""
+# MCP_ALLOWED_ORIGINS: comma-separated extra browser Origins allowed to call
+# /mcp (e.g. an MCP inspector). Same-origin always allowed; non-browser
+# agents send no Origin. Empty = same-origin only.
+MCP_ALLOWED_ORIGINS = ""
 
 # D1 binding. The code reads env.DB and uses gbp_-prefixed tables only, so:
 #  - Fresh install: create a new D1 (above) and apply migrations 0001-0007.

@@ -16,8 +16,9 @@ export const MIN_SECRET_LEN = 16;
 export function bearerOk(req, expected) {
   if (!expected || String(expected).length < MIN_SECRET_LEN) return false;
   const h = req.headers.get("authorization") || "";
-  if (!h.startsWith("Bearer ")) return false;
-  return timingSafeEqualStr(h.slice(7), expected);
+  const m = /^Bearer[ \t]+(.+)$/i.exec(h.trim()); // scheme is case-insensitive (RFC 9110)
+  if (!m) return false;
+  return timingSafeEqualStr(m[1].trim(), expected);
 }
 export const secretConfigured = s => !!s && String(s).length >= MIN_SECRET_LEN;
 

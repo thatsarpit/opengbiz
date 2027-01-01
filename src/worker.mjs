@@ -51,6 +51,14 @@ after which stored tokens are deleted.</p><p><a href="/gbp">Home</a></p></body><
 const WRITE_TOOLS = new Set(["gbp_reply_review","gbp_delete_reply","gbp_create_post","gbp_update_post","gbp_delete_post",
   "gbp_create_media","gbp_upload_media","gbp_delete_media","gbp_update_location","gbp_update_attributes",
   "gbp_set_notifications","gbp_schedule_post","gbp_disconnect_client"]);
+const DESTRUCTIVE_TOOLS = new Set(["gbp_delete_reply","gbp_delete_post","gbp_delete_media","gbp_disconnect_client"]);
+const LOCAL_ONLY_TOOLS = new Set(["gbp_health","gbp_list_clients","gbp_client_status","gbp_token_alerts","gbp_list_proposals","gbp_list_scheduled_posts","gbp_reply_templates"]);
+const INTERNAL_WRITE_TOOLS = new Set(["gbp_set_client_voice","gbp_cancel_scheduled_post","gbp_propose_write"]);
+function toolAnnotations(name) {
+  const write = WRITE_TOOLS.has(name) || INTERNAL_WRITE_TOOLS.has(name);
+  return { readOnlyHint: !write, destructiveHint: DESTRUCTIVE_TOOLS.has(name),
+    idempotentHint: !write, openWorldHint: !LOCAL_ONLY_TOOLS.has(name) };
+}
 const OPT = ["approval_id","summary_only","limit","offset","unreplied_only","metrics","account_location",
   "location","label","days","voice","competitors","you","start","end","start_month","end_month","status","update_mask","account",
   "filter","q","sort","min_stars","max_stars","ttl_hours","reason","topic_type"];
@@ -93,7 +101,9 @@ const TOOLS = [
   ["gbp_disconnect_client","WRITE approval-gated: disconnect a client — revoke its Google grant (best effort), delete the stored refresh token, mark revoked, cancel queued scheduled posts and pending proposals. Reconnect needs a fresh signed connect link.",{client_id:"string",reason:"string",approval_id:"string"}],
 ].map(([name,description,props])=>({name,description,inputSchema:{type:"object",
   properties:Object.fromEntries(Object.entries(props).map(([k,v])=>[k,{type:v==="array"?"array":v==="boolean"?"boolean":v==="number"?"number":v==="object"?"object":"string"}])),
-  required:Object.keys(props).filter(k=>!OPT.includes(k))}}));
+  required:Object.keys(props).filter(k=>!OPT.includes(k))},
+  title:name.replace(/^gbp_/,"").replace(/_/g," ").replace(/\b\w/g,c=>c.toUpperCase()),
+  annotations:toolAnnotations(name)}));
 const SUPPORTED_TOOLS = new Set(TOOLS.map(t => t.name));
 // Exact top-level keys each approval-gated write may carry (approval_id is added
 // only at execution time, never inside the approved payload). Unknown keys are
@@ -163,8 +173,8 @@ async function dec(env, clientId, stored) {
 
 const SEC_HEADERS = { "x-content-type-options": "nosniff", "referrer-policy": "no-referrer",
   "cache-control": "no-store", "x-frame-options": "DENY" };
-const json = (o, s = 200) => new Response(JSON.stringify(o),
-  { status: s, headers: { "content-type": "application/json", ...SEC_HEADERS } });
+const json = (o, s = 200, extraHeaders = {}) => new Response(JSON.stringify(o),
+  { status: s, headers: { "content-type": "application/json", ...SEC_HEADERS, ...extraHeaders } });
 // CSP: no external resources anywhere. Only the dashboard (first-party inline
 // UI script, all interpolated data escaped) may run inline script.
 const html = (s, { script = false } = {}) => new Response(s, { headers: { "content-type": "text/html;charset=utf-8", ...SEC_HEADERS,
@@ -175,6 +185,18 @@ async function sha256(s) { const h = await crypto.subtle.digest("SHA-256", new T
   return [...new Uint8Array(h)].map(b => b.toString(16).padStart(2, "0")).join(""); }
 function err(code, message, retryable = false) { const e = new Error(message); e.code = code; e.retryable = retryable; return e; }
 const invalid = msg => err("invalid_argument", msg);
+// Canonical origin for OAuth redirect + connect links. With an alias domain
+// (e.g. opengbiz.example.com) serving the same Worker, Google only accepts the
+// registered redirect URI, so connect flows must always use the canonical
+// host. Unset = request origin (single-host installs unchanged).
+function canonicalOrigin(env, url) {
+  const raw = String(env.CANONICAL_ORIGIN || "").trim();
+  if (!raw) return url.origin;
+  let u; try { u = new URL(raw); } catch { throw err("server_misconfigured", "CANONICAL_ORIGIN must be an https origin"); }
+  if (u.protocol !== "https:" || u.pathname !== "/" || u.search || u.hash || u.username || u.password)
+    throw err("server_misconfigured", "CANONICAL_ORIGIN must be an https origin");
+  return u.origin;
+}
 
 // Best-effort in-isolate rate limits (see security.mjs note; add a Cloudflare
 // WAF rate-limiting rule for hard enforcement across isolates/colos).
@@ -884,13 +906,14 @@ function authGate(req, env, kind) { // returns Response on failure, null on succ
   const ok = bearerOk(req, kind === "approval" ? env.APPROVAL_BEARER_TOKEN : env.MCP_BEARER_TOKEN);
   if (ok) return null; // a valid token is never locked out by others' failures
   if (limiters.authFail.exceeded(ip))
-    return json({ error: { code: "rate_limited", message: "too many failed auth attempts; retry later", retryable: true } }, 429);
+    return json({ error: { code: "rate_limited", message: "too many failed auth attempts; retry later", retryable: true } }, 429, { "retry-after": "60" });
   if (!ok) { limiters.authFail.record(ip);
-    return json({ error: { code: "unauthorized", message: "bearer token required", retryable: false } }, 401); }
+    return json({ error: { code: "unauthorized", message: "bearer token required", retryable: false } }, 401,
+      { "www-authenticate": 'Bearer realm="OpenGBiz"' }); }
   return null;
 }
 const rateGate = (limiter, req) => limiter.check(clientIp(req)) ? null
-  : json({ error: { code: "rate_limited", message: "rate limit exceeded; retry later", retryable: true } }, 429);
+  : json({ error: { code: "rate_limited", message: "rate limit exceeded; retry later", retryable: true } }, 429, { "retry-after": "60" });
 
 async function revokeGoogleToken(token) { // best-effort: never store/keep a rejected grant
   if (!token) return;
@@ -927,9 +950,9 @@ export default {
     if (path === "/proposals" && !["GET", "POST"].includes(req.method))
       return json({ error: { code: "method_not_allowed", message: "GET or POST only", retryable: false } }, 405);
     if (getOnly.includes(path) && req.method !== "GET")
-      return json({ error: { code: "method_not_allowed", message: "GET only", retryable: false } }, 405);
+      return json({ error: { code: "method_not_allowed", message: "GET only", retryable: false } }, 405, { allow: "GET" });
     if (postOnly.includes(path) && req.method !== "POST")
-      return json({ error: { code: "method_not_allowed", message: "POST only", retryable: false } }, 405);
+      return json({ error: { code: "method_not_allowed", message: "POST only", retryable: false } }, 405, { allow: "POST" });
 
     const dashboardRes = await handleDashboardRoute(req, env,
       { callTool, clientFor, savedVoice, deriveBits, tokenStatus, audit, enforceClientBinding });
@@ -982,7 +1005,7 @@ export default {
         .bind(await sha256(nonce), client_id, new Date(exp).toISOString()).run();
       const state = await signState(await deriveBits(env, "gbp-connect-state-v1"),
         { client_id, label, nonce, exp, ...(expected_email ? { expected_email } : {}) });
-      return json({ connect_url: `${url.origin}/connect?state=${encodeURIComponent(state)}`,
+      return json({ connect_url: `${canonicalOrigin(env, url)}/connect?state=${encodeURIComponent(state)}`,
         client_id, expires_at: new Date(exp).toISOString(),
         expected_email, note: "Send this link to the client. Signed, expiring (max 72h), single-use: it cannot be retargeted to another client or replayed." + (expected_email ? " Bound to expected_email: a different Google account is rejected." : " Pass expected_email to bind it to one Google account.") }); }
     if (path === "/connect") {
@@ -996,7 +1019,7 @@ export default {
         .bind(await sha256(verified.nonce || ""), verified.client_id, new Date().toISOString()).first();
       if (!live) return text("This connect link was already used or replaced. Ask for a fresh link.", 400);
       const scope = verified.expected_email ? `${SCOPE} openid email` : SCOPE;
-      const p = new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, redirect_uri: `${url.origin}/oauth/callback`,
+      const p = new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, redirect_uri: `${canonicalOrigin(env, url)}/oauth/callback`,
         response_type: "code", scope, access_type: "offline", prompt: "consent", state,
         ...(verified.expected_email ? { login_hint: verified.expected_email } : {}) });
       return new Response(null, { status: 302, headers: { ...SEC_HEADERS,
@@ -1018,7 +1041,7 @@ export default {
       const r = await fetch("https://oauth2.googleapis.com/token", { method: "POST",
         headers: { "content-type": "application/x-www-form-urlencoded" },
         body: new URLSearchParams({ code, client_id: env.GOOGLE_CLIENT_ID, client_secret: env.GOOGLE_CLIENT_SECRET,
-          redirect_uri: `${url.origin}/oauth/callback`, grant_type: "authorization_code" }) });
+          redirect_uri: `${canonicalOrigin(env, url)}/oauth/callback`, grant_type: "authorization_code" }) });
       let j = {}; try { j = await r.json(); } catch {}
       if (!r.ok || !j.refresh_token)
         return json({ error: { code: "oauth_exchange_failed",
@@ -1081,7 +1104,7 @@ export default {
           if (e.code === "oidc_misconfigured")
             return json({ error: { code: "pubsub_oidc_misconfigured", message: "pubsub OIDC is misconfigured", retryable: false } }, 503);
           if (limiters.authFail.exceeded(clientIp(req)))
-            return json({ error: { code: "rate_limited", message: "too many failed auth attempts; retry later", retryable: true } }, 429);
+            return json({ error: { code: "rate_limited", message: "too many failed auth attempts; retry later", retryable: true } }, 429, { "retry-after": "60" });
           limiters.authFail.record(clientIp(req));
           return json({ error: { code: "unauthorized", message: "invalid pubsub OIDC token", retryable: false } }, 401); }
       } else {
@@ -1090,7 +1113,7 @@ export default {
         const presented = req.headers.get("x-pubsub-secret") || "";
         if (!timingSafeEqualStr(presented, env.PUBSUB_SECRET)) {
           if (limiters.authFail.exceeded(clientIp(req)))
-            return json({ error: { code: "rate_limited", message: "too many failed auth attempts; retry later", retryable: true } }, 429);
+            return json({ error: { code: "rate_limited", message: "too many failed auth attempts; retry later", retryable: true } }, 429, { "retry-after": "60" });
           limiters.authFail.record(clientIp(req));
           return json({ error: { code: "unauthorized", message: "invalid pubsub secret", retryable: false } }, 401); }
       }
@@ -1278,17 +1301,64 @@ export default {
       try { return json(await disconnectClient(env, clientId, body?.reason)); }
       catch (e) { return json({ error: { code: e.code || "internal", message: e.message, retryable: false } },
         e.code === "unknown_client" ? 404 : e.code === "migration_required" ? 503 : 500); } }
-    if (path === "/mcp") { // MCP Streamable HTTP (JSON-RPC)
+    if (path === "/mcp") { // MCP Streamable HTTP (JSON-RPC), stateless, JSON responses
+      const rpcError = (id, code, message, status = 200) =>
+        json({ jsonrpc: "2.0", id: id ?? null, error: { code, message } }, status);
+      // Origin validation (DNS-rebinding protection): browser requests must
+      // come from this origin or an operator-allowlisted one. Non-browser
+      // agents send no Origin and rely on the bearer token.
+      const origin = req.headers.get("origin");
+      if (origin) {
+        const allowed = new Set([url.origin,
+          ...String(env.MCP_ALLOWED_ORIGINS || "").split(",").map(x => x.trim()).filter(Boolean)]);
+        if (!allowed.has(origin)) return rpcError(null, -32600, "origin not allowed", 403);
+      }
       const gate = rateGate(limiters.mcp, req) || authGate(req, env, "mcp");
       if (gate) return gate;
-      const m = await readJsonBody(req, 262144);
-      const reply = result => json({ jsonrpc: "2.0", id: m?.id ?? null, result });
+      const ctype = (req.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+      if (ctype !== "application/json") return rpcError(null, -32600, "content-type must be application/json", 415);
+      const accept = req.headers.get("accept");
+      if (accept && !/(application\/json|text\/event-stream|\*\/\*)/.test(accept))
+        return rpcError(null, -32600, "accept must include application/json", 406);
+      const SUPPORTED_PROTOCOLS = ["2025-03-26", "2025-06-18", "2025-11-25"];
+      const protoHeader = req.headers.get("mcp-protocol-version");
+      if (protoHeader && !SUPPORTED_PROTOCOLS.includes(protoHeader))
+        return rpcError(null, -32600, `unsupported MCP-Protocol-Version ${protoHeader}`, 400);
+      let m;
+      try { m = await readJsonBody(req, 262144); }
+      catch (e) {
+        if (e.code === "invalid_json") return rpcError(null, -32700, "parse error", 400);
+        throw e;
+      }
+      if (!m || typeof m !== "object" || Array.isArray(m) || m.jsonrpc !== "2.0" || typeof m.method !== "string")
+        return rpcError(m?.id ?? null, -32600, "invalid request", 400);
+      // Notifications and client responses: accept with 202 and no body.
+      if (!("id" in m) || m.id === undefined)
+        return new Response(null, { status: 202, headers: SEC_HEADERS });
+      const reply = result => json({ jsonrpc: "2.0", id: m.id, result });
       try {
-        if (m?.method === "initialize") return reply({ protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: APP_NAME, version: VERSION } });
-        if (m?.method === "tools/list") return reply({ tools: TOOLS });
-        if (m?.method === "tools/call") { const out = await callTool(env, m.params?.name, m.params?.arguments || {});
-          return reply({ content: [{ type: "text", text: JSON.stringify(out, null, 2) }] }); }
-        return json({ jsonrpc: "2.0", id: m?.id ?? null, error: { code: -32601, message: "method not found" } });
+        if (m.method === "initialize") {
+          const requested = m.params?.protocolVersion;
+          const negotiated = SUPPORTED_PROTOCOLS.includes(requested) ? requested : "2025-11-25";
+          return reply({ protocolVersion: negotiated,
+            capabilities: { tools: { listChanged: false } },
+            serverInfo: { name: APP_NAME, version: VERSION },
+            instructions: "Google writes are approval-gated: propose exact payloads with gbp_propose_write and wait for a human to approve; the approval token is never available to the agent. Read tools are safe to call directly." });
+        }
+        if (m.method === "ping") return reply({});
+        if (m.method === "tools/list") return reply({ tools: TOOLS });
+        if (m.method === "resources/list") return reply({ resources: [] });
+        if (m.method === "prompts/list") return reply({ prompts: [] });
+        if (m.method === "tools/call") {
+          const name = m.params?.name;
+          if (typeof name !== "string" || !SUPPORTED_TOOLS.has(name))
+            return rpcError(m.id, -32602, `unknown tool ${typeof name === "string" ? name : "(missing)"}`);
+          const out = await callTool(env, name, m.params?.arguments || {});
+          const result = { content: [{ type: "text", text: JSON.stringify(out, null, 2) }] };
+          if (out && typeof out === "object" && !Array.isArray(out)) result.structuredContent = out;
+          return reply(result);
+        }
+        return rpcError(m.id, -32601, "method not found", 404);
       } catch (e) {
         const known = e.code || e.status;
         const structured = { error: {

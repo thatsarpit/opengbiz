@@ -33,7 +33,7 @@ npx wrangler deploy
 curl -s https://<your-worker>/health
 ```
 
-Expected: `{"ok":true,"service":"gbp-api","app":"OpenGBiz","version":"2.10.0",...}`.
+Expected: `{"ok":true,"service":"gbp-api","app":"OpenGBiz","version":"2.11.0",...}`.
 Then open `/demo` and `/dashboard` (sample data) on your Worker URL, and
 `/app` for the authenticated live dashboard.
 
