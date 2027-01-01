@@ -18,18 +18,22 @@ npx wrangler d1 execute opengbiz --remote --file=migrations/0001_init.sql
 npx wrangler d1 execute opengbiz --remote --file=migrations/0002_features.sql
 npx wrangler d1 execute opengbiz --remote --file=migrations/0003_security.sql
 npx wrangler d1 execute opengbiz --remote --file=migrations/0004_indexes.sql
+npx wrangler d1 execute opengbiz --remote --file=migrations/0005_client_bindings.sql
+npx wrangler d1 execute opengbiz --remote --file=migrations/0006_proposals.sql
 npx wrangler secret put GOOGLE_CLIENT_ID
 npx wrangler secret put GOOGLE_CLIENT_SECRET
 npx wrangler secret put MCP_BEARER_TOKEN        # agent-held, 16+ chars
 npx wrangler secret put APPROVAL_BEARER_TOKEN   # DIFFERENT, human-held
+npx wrangler secret put DASHBOARD_BEARER_TOKEN  # DIFFERENT again; enables /app
 npx wrangler secret put TOKEN_ENCRYPTION_KEY    # openssl rand -base64 32
 npx wrangler secret put PUBSUB_SECRET           # optional; enables /pubsub
 npx wrangler deploy
 curl -s https://<your-worker>/health
 ```
 
-Expected: `{"ok":true,"service":"gbp-api","app":"OpenGBiz","version":"2.6.0",...}`.
-Then open `/demo` and `/dashboard` (sample data) on your Worker URL.
+Expected: `{"ok":true,"service":"gbp-api","app":"OpenGBiz","version":"2.9.0",...}`.
+Then open `/demo` and `/dashboard` (sample data) on your Worker URL, and
+`/app` for the authenticated live dashboard.
 
 `wrangler.example.toml` includes the `*/15 * * * *` cron trigger (publishes
 due approved scheduled posts, plus housekeeping) and
@@ -59,8 +63,9 @@ locally with `npx wrangler d1 execute opengbiz --local --file=...`.
 > `MCP_BEARER_TOKEN` — approvals fail closed (503) otherwise.
 
 - Apply only migrations you have not applied yet, in order.
-  `0003_security.sql` contains `ALTER TABLE` and must run exactly once;
-  re-running it errors. `0004_indexes.sql` is idempotent.
+  `0003_security.sql` and `0005_client_bindings.sql` contain `ALTER TABLE`
+  and must run exactly once; re-running them errors. `0004_indexes.sql`
+  and `0006_proposals.sql` are idempotent.
 - Rotating `TOKEN_ENCRYPTION_KEY` orphans stored refresh tokens — every
   client must reconnect. See [SECURITY.md](../SECURITY.md).
 

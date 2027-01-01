@@ -59,7 +59,7 @@ it on first use. Then open:
 
 | URL | What you get |
 |---|---|
-| `http://localhost:8787/health` | `{"ok":true,"service":"gbp-api","app":"OpenGBiz","version":"2.8.0",...}` |
+| `http://localhost:8787/health` | `{"ok":true,"service":"gbp-api","app":"OpenGBiz","version":"2.9.0",...}` |
 | `http://localhost:8787/demo` | Sample weekly report JSON (fictional café) |
 | `http://localhost:8787/dashboard` | Dashboard UI on sample data |
 | `http://localhost:8787/docs` | Built-in tool/endpoint docs page |
@@ -168,6 +168,15 @@ in practice for real (non-demo) clients — `account_location`
 
 ## Dashboard
 
+<p align="center">
+  <img src="assets/dashboard-demo-desktop.svg" alt="OpenGBiz dashboard in demo mode on fictional sample data: rating and unreplied-review KPIs, profile-completeness gaps, and a reviews inbox with draft replies awaiting human approval." width="100%">
+</p>
+
+Real screenshot of the committed demo UI (fictional café, labelled sample
+data — regenerate with `node scripts/preview.mjs` +
+`node scripts/capture-screenshots.mjs`). Dark and mobile captures live in
+[`assets/`](assets/).
+
 Two surfaces, honestly labelled:
 
 - **`GET /app` — live, authenticated, read-only.** Log in with the human-held
@@ -225,7 +234,7 @@ agency clients should fit — that is an estimate, not a load test.
 
 ### Security model in one paragraph
 
-Two separate bearer tokens: the agent-held `MCP_BEARER_TOKEN` can read, draft
+Three separate bearer tokens: the agent-held `MCP_BEARER_TOKEN` can read, draft
 and execute *approved* writes; the human-held `APPROVAL_BEARER_TOKEN` mints
 approvals and client connect links. They must differ (16+ chars each) or
 approvals fail closed with 503. Refresh tokens are stored AES-256-GCM
@@ -238,8 +247,8 @@ Details and operator rules: [SECURITY.md](SECURITY.md).
 
 | Endpoint | Auth | Purpose |
 |---|---|---|
-| `GET /health`, `/demo`, `/dashboard`, `/docs`, `/openapi.json`, `/gbp`, `/gbp/privacy` | public |
-| `GET /app`, `/api/dashboard/*` | dashboard session cookie | Live read-only dashboard (real data) | Health, demo data/UI, docs, landing + privacy pages |
+| `GET /health`, `/demo`, `/dashboard`, `/docs`, `/openapi.json`, `/gbp`, `/gbp/privacy` | public | Health, demo data/UI, docs, landing + privacy pages |
+| `GET /app`, `/api/dashboard/*` | dashboard session cookie | Live read-only dashboard (real data) |
 | `GET /connect`, `GET /oauth/callback` | signed link | Client OAuth connection flow |
 | `POST /mcp` | MCP bearer | JSON-RPC MCP (`initialize`, `tools/list`, `tools/call`) |
 | `POST /proposals` | MCP bearer | Agent files a pending proposal (exact payload, validated) — NOT an approval; approval bearer rejected here |
@@ -271,14 +280,16 @@ set your secrets. The manual path below is short and is the tested shape.
    ```sh
    npx wrangler d1 create opengbiz
    ```
-   Then apply migrations **in order**. Fresh database: all four. Upgrading:
-   only the new ones — `0003_security.sql` contains `ALTER TABLE` and must run
-   exactly once; re-running it errors.
+   Then apply migrations **in order**. Fresh database: all six. Upgrading:
+   only the new ones — `0003_security.sql` and `0005_client_bindings.sql`
+   contain `ALTER TABLE` and must run exactly once; re-running them errors.
    ```sh
    npx wrangler d1 execute opengbiz --remote --file=migrations/0001_init.sql
    npx wrangler d1 execute opengbiz --remote --file=migrations/0002_features.sql
    npx wrangler d1 execute opengbiz --remote --file=migrations/0003_security.sql
    npx wrangler d1 execute opengbiz --remote --file=migrations/0004_indexes.sql
+   npx wrangler d1 execute opengbiz --remote --file=migrations/0005_client_bindings.sql
+   npx wrangler d1 execute opengbiz --remote --file=migrations/0006_proposals.sql
    ```
 3. **Secrets** (Secret bindings, never plain variables, never committed):
    ```sh
@@ -286,13 +297,14 @@ set your secrets. The manual path below is short and is the tested shape.
    npx wrangler secret put GOOGLE_CLIENT_SECRET
    npx wrangler secret put MCP_BEARER_TOKEN        # agent-held, 16+ chars
    npx wrangler secret put APPROVAL_BEARER_TOKEN   # DIFFERENT, human-held
+   npx wrangler secret put DASHBOARD_BEARER_TOKEN  # DIFFERENT again; enables /app
    npx wrangler secret put TOKEN_ENCRYPTION_KEY    # openssl rand -base64 32
    npx wrangler secret put PUBSUB_SECRET           # optional; enables /pubsub
    ```
 4. **Deploy and verify.**
    ```sh
    npx wrangler deploy
-   curl -s https://<your-worker>/health   # expect {"ok":true,...,"version":"2.8.0"}
+   curl -s https://<your-worker>/health   # expect {"ok":true,...,"version":"2.9.0"}
    ```
    Then open `/demo` and `/dashboard` on your Worker URL, and register
    `https://<your-worker>/mcp` with the bearer header in your MCP client.
@@ -368,7 +380,7 @@ than trusting a table here.
 
 ## Known limits
 
-Current as of v2.8.0 (2027-01-01). Verified locally with the test suite and
+Current as of v2.9.0 (2027-01-01). Verified locally with the test suite and
 direct demo endpoint/tool exercise; not yet verified against a live public
 deployment.
 

@@ -6,6 +6,29 @@ semantic versioning. A code release is not a deployment: upgrading a live
 Worker additionally requires the pre-deploy gate in `DEPLOY.md` (migrations
 first, secrets as Secret bindings, distinct approval token).
 
+## [2.9.0] — 2027-01-01
+
+### Security
+- Final review pass (0 Critical/High): dashboard sessions now die when
+  `DASHBOARD_BEARER_TOKEN` rotates; `approval_id` is no longer exposed via
+  proposal lists/dashboard (approver-only); proposal queue filters in SQL
+  with per-client pending cap + identical-payload dedupe (anti-flood);
+  reconnect connect links require `expected_email` and cap at 24h;
+  dashboard reviews endpoint enforces client location binding + audit,
+  exactly like MCP targeted reads. Verified Google email is stored on
+  connect.
+
+### Added
+- Real dashboard screenshots (desktop/dark/mobile, demo data labelled) in
+  `assets/` and the README; mobile horizontal-overflow fix; accessibility
+  fixes (focus-ring and error-toast contrast, command-palette Tab trap,
+  single live-announcement channel, 44px coarse-pointer targets).
+
+### Fixed
+- Docs accuracy: migrations 0001-0006 + `DASHBOARD_BEARER_TOKEN` in deploy
+  steps, endpoint table, disconnect/smoke/DEPLOY stale claims, examples
+  approval flow (demo client cannot mint approvals).
+
 ## [2.8.0] — 2027-01-01
 
 ### Added

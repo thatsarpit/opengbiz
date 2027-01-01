@@ -51,7 +51,7 @@ function fakeDb({ noBindingColumn = false } = {}) {
         if (r) r.used = 1; return { meta: { changes: r ? 1 : 0 } }; }
       else if (/INSERT INTO gbp_clients/.test(sql)) {
         tables.clients = tables.clients.filter(c => c.id !== this.args[0]);
-        tables.clients.push({ id: this.args[0], label: this.args[1], refresh_token_enc: this.args[2],
+        tables.clients.push({ id: this.args[0], label: this.args[1], refresh_token_enc: this.args[2], google_email: this.args[3] ?? null,
           revoked: 0, created_at: "2027-01-01 00:00:00", allowed_resources: null }); }
       else if (/INSERT INTO gbp_scheduled_posts/.test(sql))
         tables.scheduled.push({ id: this.args[0], client_id: this.args[1], account_location: this.args[2],

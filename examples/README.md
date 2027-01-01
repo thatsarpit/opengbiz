@@ -62,7 +62,8 @@ Google writes never publish straight from an agent call. The flow is:
    separate `APPROVAL_BEARER_TOKEN` (never give this token to the agent):
 
 ```bash
-curl -s https://your-worker.example.com/approvals   -H "Authorization: Bearer <APPROVAL_BEARER_TOKEN>"   -H "Content-Type: application/json"   -d '{"tool":"gbp_reply_review","payload":{"client_id":"demo","account_location":"accounts/demo/locations/demo-cafe","review_id":"<review id>","comment":"Thanks for visiting!"}}'
+curl -s https://your-worker.example.com/approvals   -H "Authorization: Bearer <APPROVAL_BEARER_TOKEN>"   -H "Content-Type: application/json"   -d '{"tool":"gbp_reply_review","payload":{"client_id":"acme-cafe","account_location":"accounts/111/locations/222","review_id":"<review id from gbp_list_reviews>","comment":"Thanks for visiting!"}}'
+# (demo client is read-only and cannot mint approvals — use a connected client)
 # -> {"approval_id":"...","expires_in_minutes":15,"preview":"...", ...}
 ```
 

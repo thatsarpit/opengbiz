@@ -77,7 +77,7 @@ function fakeDb() {
         tables.voice = tables.voice.filter(x => x.client_id !== v.client_id); tables.voice.push(v); }
       else if (/INSERT INTO gbp_clients/.test(sql)) {
         tables.clients = tables.clients.filter(c => c.id !== this.args[0]);
-        tables.clients.push({ id: this.args[0], label: this.args[1], refresh_token_enc: this.args[2], revoked: 0,
+        tables.clients.push({ id: this.args[0], label: this.args[1], refresh_token_enc: this.args[2], google_email: this.args[3] ?? null, revoked: 0,
           created_at: new Date().toISOString().slice(0, 19).replace("T", " ") }); }
       else if (/INSERT INTO gbp_events/.test(sql)) tables.events.push(this.args);
       return { meta: { changes: 1 } }; } });
@@ -108,14 +108,14 @@ async function rejectsCode(fn, code) {
 async function connectState(e, id = "c1") {
   const r = await worker.fetch(new Request("https://x/connect-link", { method: "POST",
     headers: { ...APPROVAL_AUTH, ...freshIp() },
-    body: JSON.stringify({ client_id: id, label: "Client One", reconnect: true }) }), e);
+    body: JSON.stringify({ client_id: id, label: "Client One", reconnect: true, expected_email: "owner@example.com" }) }), e);
   assert.equal(r.status, 200);
   return new URL((await r.json()).connect_url).searchParams.get("state");
 }
 async function seedClient(e, id = "c1") {
   const state = await connectState(e, id);
   const realFetch = globalThis.fetch;
-  globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => ({ refresh_token: "test-refresh-token" }) });
+  globalThis.fetch = async (u) => String(u).includes("userinfo") ? { ok: true, status: 200, json: async () => ({ email: "owner@example.com", email_verified: true }) } : { ok: true, status: 200, json: async () => ({ refresh_token: "test-refresh-token", access_token: "at" }) };
   try {
     const r = await worker.fetch(new Request(`https://x/oauth/callback?code=test-code&state=${encodeURIComponent(state)}`), e);
     assert.equal(r.status, 200);
@@ -353,7 +353,7 @@ test("oauth: signed connect redirect carries scope/offline/consent; replay + no-
   const r = await worker.fetch(new Request(`https://x/connect?state=${encodeURIComponent(state)}`), e);
   assert.equal(r.status, 302);
   const loc = new URL(r.headers.get("location"));
-  assert.equal(loc.searchParams.get("scope"), "https://www.googleapis.com/auth/business.manage");
+  assert.equal(loc.searchParams.get("scope"), "https://www.googleapis.com/auth/business.manage openid email"); // email-bound link
   assert.equal(loc.searchParams.get("access_type"), "offline");
   assert.equal(loc.searchParams.get("prompt"), "consent");
   assert.equal(loc.searchParams.get("state"), state);
@@ -368,7 +368,7 @@ test("oauth: signed connect redirect carries scope/offline/consent; replay + no-
   // Successful connect consumes the nonce: replaying the same state fails.
   await seedClient(e, "c9"); // fresh link for c9
   const state2 = await connectState(e, "c9");
-  globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => ({ refresh_token: "test-refresh-token" }) });
+  globalThis.fetch = async (u) => String(u).includes("userinfo") ? { ok: true, status: 200, json: async () => ({ email: "owner@example.com", email_verified: true }) } : { ok: true, status: 200, json: async () => ({ refresh_token: "test-refresh-token", access_token: "at" }) };
   try {
     const first = await worker.fetch(new Request(`https://x/oauth/callback?code=x&state=${encodeURIComponent(state2)}`), e);
     assert.equal(first.status, 200);

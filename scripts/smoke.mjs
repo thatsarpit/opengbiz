@@ -67,7 +67,7 @@ export function parseArgs(argv, env = {}) {
 export const HELP = `Usage: MCP_BEARER_TOKEN=... node scripts/smoke.mjs --base-url https://<worker> [options]
   --expect-version X.Y.Z   fail unless /health reports exactly this version
   --expect-app             fail unless GET /app serves a login page
-                           (default: 404 is a warning — /app is not in v2.6.0)
+                           (default: 404 is a warning for pre-v2.7.0 builds)
   --require-token          fail if MCP_BEARER_TOKEN is not set in the env
   --approval-dry-run       with APPROVAL_BEARER_TOKEN in env, create (never
                            execute) one approval; needs --approval-client and
@@ -139,7 +139,7 @@ export async function runSmoke(opts, { env = {}, fetchImpl = fetch } = {}) {
       return ["pass", "GET /app serves a login page"];
     if ([301, 302, 303, 307, 308].includes(r.status)) return ["pass", `GET /app redirects (${r.status})`];
     if ([401, 404].includes(r.status) && !opts.expectApp)
-      return ["warn", `GET /app -> ${r.status} (authenticated dashboard not in this build; use --expect-app once it lands)`];
+      return ["warn", `GET /app -> ${r.status} (authenticated dashboard missing; expected since v2.7.0 — use --expect-app to require it)`];
     return ["fail", `GET /app -> ${r.status}${opts.expectApp ? "" : " (not a login page)"}`];
   });
 

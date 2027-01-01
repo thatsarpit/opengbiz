@@ -3,7 +3,7 @@
 Operator runbook for deploying or upgrading the Worker. Names and placeholders
 only — never paste a real secret value into this file, git, or chat.
 
-Current code: **v2.8.0** (see `CHANGELOG.md`); `/health` reports `2.8.0`
+Current code: **v2.9.0** (see `CHANGELOG.md`); `/health` reports `2.9.0`
 once deployed. A code release is not a deployment — follow the gate below.
 
 > **Pre-deploy gate — all four, every upgrade:**
@@ -79,7 +79,7 @@ npx wrangler d1 migrations list <db> --remote
   apply` — it would re-run `0003_security.sql`, whose two
   `ALTER TABLE … ADD COLUMN` statements fail with "duplicate column"
   (SQLite has no `ADD COLUMN IF NOT EXISTS`). First verify the schema is
-  complete (all 7 `gbp_` tables; `gbp_scheduled_posts` has `attempts` and
+  complete (all 8 `gbp_` tables incl. `gbp_proposals`; `gbp_scheduled_posts` has `attempts` and
   `claimed_at`), back up (§8), then baseline the tracking table once,
   recording only the files you have verified as applied:
 
@@ -226,8 +226,8 @@ MCP_BEARER_TOKEN=... node scripts/smoke.mjs --base-url https://<origin> \
 Checks: `/health` (ok + version), unauthenticated `/mcp` and `/approvals`
 rejected with 401 (a 503 means the corresponding secret is unset/short/equal
 — see §5), `/dashboard` carries its Demo mode / Sample data labelling,
-`tools/list` over MCP, and `/app` (warning only until the authenticated
-dashboard lands; add `--expect-app` once it does). Exit 0 = pass,
+`tools/list` over MCP, and `/app` (add `--expect-app` to require the
+authenticated dashboard, shipped since v2.7.0). Exit 0 = pass,
 1 = a required check failed, 2 = usage error. Tokens are read from the
 environment and never printed.
 
@@ -268,8 +268,8 @@ version from `/health`). Rollback restores Worker code; it does **not** undo
 D1 migrations, secret changes, or Google-side settings — re-check secret
 names (§5) and the cron trigger after rolling back.
 
-**Migration reversibility:** migrations 0001–0004 are additive only (new
-tables, new indexes, two columns with defaults). There are no down
+**Migration reversibility:** migrations 0001–0006 are additive only (new
+tables, new indexes, columns with defaults). There are no down
 migrations, and none are needed for rollback: the old Worker ignores the new
 tables/columns, so leave the schema in place. Never drop `gbp_` tables to
 "undo" an upgrade — that destroys connected clients' encrypted tokens.
@@ -292,9 +292,9 @@ not a rollback step.
   posts silently stop).
 - Known limits to watch, not surprises: rate limits are best-effort
   in-isolate (add a Cloudflare WAF rate-limiting rule for hard enforcement),
-  `/pubsub` events are stored but not alerted on, and there is no
-  revoke/disconnect tool yet (revoke in Google Account permissions and set
-  `revoked=1` in `gbp_clients`).
+  `/pubsub` events are stored but not alerted on. Disconnect is built in
+  since v2.8.0 (`gbp_disconnect_client`, approval-gated, or
+  `POST /clients/{id}/disconnect` with the approval bearer).
 
 ## 11. Final accuracy checklist (before tagging a release)
 

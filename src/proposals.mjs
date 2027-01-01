@@ -38,7 +38,8 @@ export function publicProposal(row, now = Date.now()) {
     created_at: row.created_at || null, expires_at: row.expires_at,
     decided_at: row.decided_at || null,
     decision_note: row.decision_note ? redactSecrets(String(row.decision_note)).slice(0, 500) : null,
-    approval_id: row.approval_id || null,
+    // approval_id deliberately omitted: it is an execution capability,
+    // returned only in the approve response to the human approver.
   };
 }
 
@@ -72,21 +73,50 @@ export async function getProposal(env, id) {
  *  read-only dashboard views can say so honestly instead of erroring. */
 export async function listProposals(env, { status = null, clientId = null, limit = 50 } = {}) {
   const lim = clampInt(limit, 50, 1, 200);
+  const nowIso = new Date().toISOString();
+  // Status/expiry filtered in SQL (idx_proposals_status_exp): flooding the
+  // queue with newer decided rows can never hide older pending proposals.
+  const where = status === "pending" ? "status='pending' AND expires_at>?"
+    : status === "expired" ? "(status='expired' OR (status='pending' AND expires_at<=?))"
+    : status ? "status=?" : "1=1";
+  const binds = status === "pending" || status === "expired" ? [nowIso]
+    : status ? [status] : [];
   let results;
   try {
     ({ results } = await env.DB.prepare(
-      `SELECT * FROM gbp_proposals WHERE (? IS NULL OR client_id=?)
+      `SELECT * FROM gbp_proposals WHERE ${where} AND (? IS NULL OR client_id=?)
        ORDER BY created_at DESC, id DESC LIMIT ?`)
-      .bind(clientId, clientId, Math.min(500, lim * 4)).all());
+      .bind(...binds, clientId, clientId, lim).all());
   } catch (e) { if (isMissingTable(e)) return null; throw e; }
   const now = Date.now();
-  return (results || []).map(r => publicProposal(r, now))
-    .filter(p => !status || p.status === status).slice(0, lim);
+  return (results || []).map(r => publicProposal(r, now));
 }
 
 export async function pendingProposalCount(env) {
-  const rows = await listProposals(env, { status: "pending", limit: 200 });
-  return rows === null ? null : rows.length;
+  try {
+    const row = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM gbp_proposals WHERE status='pending' AND expires_at>?")
+      .bind(new Date().toISOString()).first();
+    return Number(row?.n || 0);
+  } catch (e) { if (isMissingTable(e)) return null; throw e; }
+}
+
+export const MAX_PENDING_PER_CLIENT = 50;
+/** Anti-flood guard run before insert: identical pending payload returns the
+ *  existing proposal; beyond the per-client pending cap creation is refused. */
+export async function proposalFloodCheck(env, clientId, payloadHash) {
+  let dup, count;
+  try {
+    dup = await env.DB.prepare(
+      `SELECT id,expires_at FROM gbp_proposals WHERE client_id=? AND payload_hash=?
+       AND status='pending' AND expires_at>? ORDER BY created_at DESC LIMIT 1`)
+      .bind(clientId, payloadHash, new Date().toISOString()).first();
+    count = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM gbp_proposals WHERE client_id=? AND status='pending' AND expires_at>?")
+      .bind(clientId, new Date().toISOString()).first();
+  } catch (e) { if (isMissingTable(e)) throw migrationRequiredError(); throw e; }
+  return { duplicateId: dup?.id || null, duplicateExpiresAt: dup?.expires_at || null,
+    pending: Number(count?.n || 0) };
 }
 
 /** Atomic decision claim: only a still-pending, unexpired proposal can be

@@ -44,18 +44,18 @@ const pill = (text, kind = "secondary") => `<span class="badge badge-${kind}">${
 
 export const DASHBOARD_CSS = `
 :root{color-scheme:light;--bg:#fafafa;--surface:#fff;--surface2:#f4f4f5;--text:#09090b;
---muted:#52525b;--border:#e4e4e7;--primary:#18181b;--on-primary:#fafafa;--ring:#a1a1aa;
+--muted:#52525b;--border:#e4e4e7;--primary:#18181b;--on-primary:#fafafa;--ring:#71717a;
 --amber:#b45309;--amber-bg:#fef3c7;--green:#15803d;--green-bg:#dcfce7;--red:#b91c1c;
 --red-bg:#fee2e2;--blue:#1d4ed8;--blue-bg:#dbeafe;--radius:.625rem;
 --shadow:0 1px 2px rgb(0 0 0/.05)}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;
 --bg:#09090b;--surface:#101012;--surface2:#1c1c1f;--text:#fafafa;--muted:#a1a1aa;
---border:#27272a;--primary:#fafafa;--on-primary:#18181b;--ring:#52525b;--amber:#fbbf24;
+--border:#27272a;--primary:#fafafa;--on-primary:#18181b;--ring:#a1a1aa;--amber:#fbbf24;
 --amber-bg:#451a03;--green:#4ade80;--green-bg:#052e16;--red:#f87171;--red-bg:#450a0a;
 --blue:#93c5fd;--blue-bg:#172554;--shadow:none}}
 :root[data-theme="dark"]{color-scheme:dark;--bg:#09090b;--surface:#101012;--surface2:#1c1c1f;
 --text:#fafafa;--muted:#a1a1aa;--border:#27272a;--primary:#fafafa;--on-primary:#18181b;
---ring:#52525b;--amber:#fbbf24;--amber-bg:#451a03;--green:#4ade80;--green-bg:#052e16;
+--ring:#a1a1aa;--amber:#fbbf24;--amber-bg:#451a03;--green:#4ade80;--green-bg:#052e16;
 --red:#f87171;--red-bg:#450a0a;--blue:#93c5fd;--blue-bg:#172554;--shadow:none}
 *{box-sizing:border-box}html{scroll-behavior:smooth}
 @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{transition:none!important;animation:none!important}}
@@ -68,6 +68,7 @@ a{color:inherit}.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;
 padding:.5rem 1rem;border-radius:0 0 var(--radius) var(--radius);z-index:20}
 .skip:focus{top:0}
 .layout{display:grid;grid-template-columns:15rem minmax(0,1fr);min-height:100vh}
+.layout>*,.grid>*{min-width:0}img,svg{max-width:100%}
 .sidebar{position:sticky;top:0;height:100vh;display:flex;flex-direction:column;gap:1.25rem;
 padding:1.25rem 1rem;border-right:1px solid var(--border);background:var(--surface)}
 .brand{display:flex;align-items:center;gap:.625rem;font-weight:650;letter-spacing:-.01em}
@@ -95,7 +96,7 @@ section{scroll-margin-top:1.25rem;margin-bottom:2.25rem}
 .section-head p{margin:0;color:var(--muted);font-size:.875rem}
 .card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);
 box-shadow:var(--shadow);padding:1.125rem}
-.grid{display:grid;gap:1rem}.kpis{grid-template-columns:repeat(auto-fit,minmax(11rem,1fr))}
+.grid{display:grid;gap:1rem}.kpis{grid-template-columns:repeat(auto-fit,minmax(min(11rem,100%),1fr))}
 .kpi .label{font-size:.82rem;color:var(--muted);font-weight:550}
 .kpi .value{font-size:1.9rem;font-weight:700;letter-spacing:-.03em;line-height:1.15;font-variant-numeric:tabular-nums}
 .kpi .hint{font-size:.82rem;color:var(--muted)}
@@ -133,7 +134,7 @@ background:var(--surface);color:var(--text);padding:.55rem .7rem;resize:vertical
 .queue-item{display:grid;gap:.5rem}.queue-item+.queue-item{margin-top:1rem}
 code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.82em;
 background:var(--surface2);border-radius:.3rem;padding:.1rem .35rem;overflow-wrap:anywhere}
-.bar{height:.5rem;border-radius:999px;background:var(--surface2);overflow:hidden;min-width:6rem;flex:1}
+.bar{height:.5rem;border-radius:999px;background:var(--surface2);overflow:hidden;min-width:3rem;flex:1}
 .bar>i{display:block;height:100%;background:var(--primary);border-radius:999px}
 .dist{display:grid;gap:.4rem}.dist-row{display:flex;align-items:center;gap:.625rem;font-size:.85rem;font-variant-numeric:tabular-nums}
 table{border-collapse:collapse;width:100%;font-size:.9rem}
@@ -154,7 +155,7 @@ footer{color:var(--muted);font-size:.82rem;border-top:1px solid var(--border);pa
 @keyframes pulse{50%{opacity:.45}}
 .error-banner{border:1px solid transparent;background:var(--red-bg);color:var(--red);border-radius:var(--radius);padding:.75rem 1rem;display:flex;gap:.75rem;align-items:center;flex-wrap:wrap}
 select.input{min-width:12rem;max-width:100%}
-@media (pointer:coarse){.btn-sm{padding:.55rem .8rem}.nav a{padding:.6rem .7rem}}
+@media (pointer:coarse){.btn,.btn-sm,.nav a{min-height:2.75rem}.btn-sm{padding:.55rem .8rem}.nav a{padding:.6rem .7rem}}
 
 /* Wave E components: command palette, toasts, sortable headers, sparkline */
 kbd{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.72em;border:1px solid var(--border);
@@ -166,7 +167,7 @@ justify-items:center;align-items:start;padding:12vh 1rem 1rem}
 border-radius:.75rem;box-shadow:0 16px 48px rgb(0 0 0/.25);overflow:hidden}
 .palette input{width:100%;font:inherit;font-size:1rem;padding:.85rem 1rem;border:0;border-bottom:1px solid var(--border);
 background:var(--surface);color:var(--text)}
-.palette input:focus{outline:none}
+.palette:focus-within{outline:2px solid var(--ring);outline-offset:2px}.palette input:focus{outline:none}
 .palette ul{list-style:none;margin:0;padding:.375rem;max-height:20rem;overflow:auto}
 .palette li{display:flex;gap:.5rem;align-items:center;padding:.5rem .625rem;border-radius:.5rem;cursor:pointer;font-size:.92rem}
 .palette li[aria-selected="true"]{background:var(--surface2)}
@@ -175,7 +176,7 @@ background:var(--surface);color:var(--text)}
 .toasts{position:fixed;right:1rem;bottom:1rem;z-index:50;display:grid;gap:.5rem;max-width:min(22rem,calc(100vw - 2rem))}
 .toast{background:var(--primary);color:var(--on-primary);border-radius:.625rem;padding:.65rem .9rem;
 font-size:.88rem;box-shadow:0 8px 24px rgb(0 0 0/.22);display:flex;gap:.5rem;align-items:center}
-.toast-error{background:var(--red);color:#fff}
+.toast-error{background:#b91c1c;color:#fff}
 th button.sort{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0;
 text-transform:inherit;letter-spacing:inherit;font-weight:inherit;display:inline-flex;gap:.25rem;align-items:center}
 th button.sort:hover{color:var(--text)}
@@ -297,7 +298,7 @@ function overviewSection({ report, audit, reviews }) {
       <div class="value">${fmt(perf.impressions)}</div>
       <div class="hint">${deltaHtml(perf.impressions, prev?.impressions) || "this period"}</div></div>` : ""}
   </div>
-  <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(16rem,1fr));margin-top:1rem">
+  <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(16rem,100%),1fr));margin-top:1rem">
     <div class="card"><h3 style="margin-top:0;font-size:.95rem">Rating distribution</h3>
       ${reviews.length ? `<div class="dist">${dist.map(d => `
         <div class="dist-row"><span aria-hidden="true">${d.star}★</span><span class="sr-only">${d.star} stars:</span>
@@ -420,7 +421,7 @@ function reportSection({ report }) {
     ${metric("Impressions", "impressions")}${metric("Call clicks", "call_clicks")}
     ${metric("Direction requests", "direction_requests")}${metric("Website clicks", "website_clicks")}
   </div>` : ""}
-  <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(16rem,1fr))">
+  <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(16rem,100%),1fr))">
     <div class="card"><div class="row" style="justify-content:space-between;margin-bottom:.625rem">
       <h3 style="margin:0;font-size:.95rem">Report text</h3>
       <button type="button" class="btn btn-outline btn-sm" data-copy="report-text">Copy report</button></div>

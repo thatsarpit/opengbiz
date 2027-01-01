@@ -18,7 +18,7 @@ import { validatePost, validateScheduledPost, runScheduler } from "./scheduler.m
 import { onboardingStatus, tokenAlerts, validateMedia } from "./onboarding.mjs";
 import { demoDashboardHtml, docsHtml, openApiJson } from "./pages.mjs";
 import { handleDashboardRoute } from "./dashboard-api.mjs";
-import { insertProposal, getProposal, listProposals, claimProposalDecision,
+import { insertProposal, getProposal, listProposals, claimProposalDecision, proposalFloodCheck, MAX_PENDING_PER_CLIENT,
   publicProposal, proposalStatus, PROPOSAL_STATUSES } from "./proposals.mjs";
 import { filterReviews, ratingTrend, REVIEW_FILTERS, REVIEW_SORTS } from "./insights.mjs";
 import { bearerOk, secretConfigured, timingSafeEqualStr, canonicalStringify, redactSecrets,
@@ -241,8 +241,18 @@ async function createProposal(env, tool, payload, ttlHours) {
   const id = crypto.randomUUID();
   const canonical = canonicalStringify({ tool, payload });
   const preview = approvalPreview(tool, payload);
+  const payloadHash = await sha256(canonical);
+  const flood = await proposalFloodCheck(env, payload.client_id, payloadHash);
+  if (flood.duplicateId)
+    return { proposal_id: flood.duplicateId, status: "pending", tool,
+      client_id: payload.client_id, duplicate: true, preview, payload,
+      canonical_payload: canonical, expires_at: flood.duplicateExpiresAt,
+      note: "Identical proposal already pending — returning it instead of flooding the queue. NOT an approval." };
+  if (flood.pending >= MAX_PENDING_PER_CLIENT)
+    throw err("proposal_queue_full",
+      `client ${payload.client_id} already has ${flood.pending} pending proposals (cap ${MAX_PENDING_PER_CLIENT}); a human must decide some first`);
   const expiresAt = await insertProposal(env, { id, clientId: payload.client_id, tool,
-    payload, payloadHash: await sha256(canonical), preview, ttlHours });
+    payload, payloadHash, preview, ttlHours });
   await audit(env, payload.client_id, "proposal_created", `${tool} ${id}`);
   return { proposal_id: id, status: "pending", tool, client_id: payload.client_id,
     client_label: validated.binding.label, preview, payload, canonical_payload: canonical,
@@ -817,7 +827,7 @@ export default {
       return json({ error: { code: "method_not_allowed", message: "POST only", retryable: false } }, 405);
 
     const dashboardRes = await handleDashboardRoute(req, env,
-      { callTool, clientFor, savedVoice, deriveBits, tokenStatus, audit });
+      { callTool, clientFor, savedVoice, deriveBits, tokenStatus, audit, enforceClientBinding });
     if (dashboardRes) return dashboardRes;
     if (path === "/client-bindings") { // approval bearer sets/clears a client's location allowlist (M2)
       const gate = rateGate(limiters.approvals, req) || authGate(req, env, "approval");
@@ -855,10 +865,13 @@ export default {
       if (existing && !existing.revoked && body?.reconnect !== true)
         return json({ error: { code: "already_connected", message: "client already connected; pass reconnect:true to mint a reconnect link", retryable: false } }, 409);
       const expected_email = body?.expected_email ? String(body.expected_email).trim().toLowerCase() : null;
+      if (body?.reconnect === true && existing && !existing.revoked && !expected_email)
+        return json({ error: { code: "invalid_argument",
+          message: "reconnect links require expected_email: a reconnect overwrites the stored token, so the link must be bound to the client's Google account", retryable: false } }, 400);
       if (expected_email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(expected_email))
         return json({ error: { code: "invalid_argument", message: "expected_email must be a valid email", retryable: false } }, 400);
       await env.DB.prepare("UPDATE gbp_connect_nonces SET used=1 WHERE client_id=? AND used=0").bind(client_id).run();
-      const ttlH = clampInt(body?.ttl_hours, 24, 1, 72); // capability link: cap 72h, default 24h
+      const ttlH = clampInt(body?.ttl_hours, 24, 1, body?.reconnect === true ? 24 : 72); // capability link: cap 72h (24h reconnect), default 24h
       const exp = Date.now() + ttlH * 36e5, nonce = crypto.randomUUID();
       await env.DB.prepare("INSERT INTO gbp_connect_nonces(nonce_hash,client_id,expires_at) VALUES(?,?,?)")
         .bind(await sha256(nonce), client_id, new Date(exp).toISOString()).run();
@@ -906,6 +919,7 @@ export default {
         return json({ error: { code: "oauth_exchange_failed",
           message: "no refresh token returned; revoke app access in the Google account and retry with a fresh connect link",
           retryable: false } }, 400);
+      let verifiedEmail = null;
       if (verified.expected_email) { // link bound to one Google account
         let who = {}; try { const ur = await fetch("https://openidconnect.googleapis.com/v1/userinfo",
           { headers: { authorization: `Bearer ${j.access_token || ""}` }, signal: AbortSignal.timeout(10000) });
@@ -913,7 +927,8 @@ export default {
         if (!who.email || who.email_verified !== true ||
             String(who.email).toLowerCase() !== String(verified.expected_email).toLowerCase()) {
           await revokeGoogleToken(j.refresh_token || j.access_token);
-          return text("This connect link is bound to a different Google account. Sign in with the invited account or ask for a fresh link.", 403); } }
+          return text("This connect link is bound to a different Google account. Sign in with the invited account or ask for a fresh link.", 403); }
+        verifiedEmail = String(who.email).toLowerCase(); }
       // Single-use: consume the nonce atomically before storing anything.
       const consumed = await env.DB.prepare(
         "UPDATE gbp_connect_nonces SET used=1 WHERE nonce_hash=? AND client_id=? AND used=0 AND expires_at>?")
@@ -923,9 +938,10 @@ export default {
         return text("This connect link was already used. Ask for a fresh link.", 400); }
       await env.DB.prepare("UPDATE gbp_connect_nonces SET used=1 WHERE client_id=? AND used=0").bind(verified.client_id).run();
       const label = String(verified.label || verified.client_id).slice(0, 80);
-      await env.DB.prepare(`INSERT INTO gbp_clients(id,label,refresh_token_enc) VALUES(?,?,?)
-        ON CONFLICT(id) DO UPDATE SET label=excluded.label,refresh_token_enc=excluded.refresh_token_enc,revoked=0,created_at=CURRENT_TIMESTAMP`)
-        .bind(verified.client_id, label, await enc(env, verified.client_id, j.refresh_token)).run();
+      await env.DB.prepare(`INSERT INTO gbp_clients(id,label,refresh_token_enc,google_email) VALUES(?,?,?,?)
+        ON CONFLICT(id) DO UPDATE SET label=excluded.label,refresh_token_enc=excluded.refresh_token_enc,
+          google_email=COALESCE(excluded.google_email,gbp_clients.google_email),revoked=0,created_at=CURRENT_TIMESTAMP`)
+        .bind(verified.client_id, label, await enc(env, verified.client_id, j.refresh_token), verifiedEmail).run();
       await audit(env, verified.client_id, "oauth_connect", "client connected/reconnected");
       return text(`Connected: ${label}. You can close this tab.`); }
     if (path === "/pubsub") {

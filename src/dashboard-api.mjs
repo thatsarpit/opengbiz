@@ -54,12 +54,22 @@ export const dashboardConfigured = env => secretConfigured(env.DASHBOARD_BEARER_
   env.DASHBOARD_BEARER_TOKEN !== env.MCP_BEARER_TOKEN &&
   env.DASHBOARD_BEARER_TOKEN !== env.APPROVAL_BEARER_TOKEN;
 
+async function tokenVersion(env, deps) {
+  // Short HMAC of the current dashboard token: rotating the token revokes
+  // every already-minted session (incident response must actually work).
+  const key = await crypto.subtle.importKey("raw",
+    await deps.deriveBits(env, "gbp-dashboard-token-v1"), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key,
+    new TextEncoder().encode(env.DASHBOARD_BEARER_TOKEN || "")));
+  return [...sig.slice(0, 12)].map(b => b.toString(16).padStart(2, "0")).join("");
+}
 async function sessionOf(req, env, deps) {
   const raw = parseCookies(req)[SESSION_COOKIE];
   if (!raw) return null;
   try {
     const s = await verifyState(await deps.deriveBits(env, "gbp-dashboard-session-v1"), raw);
-    return s && s.scope === "viewer" ? s : null;
+    if (!s || s.scope !== "viewer") return null;
+    return timingSafeEqualStr(String(s.tv || ""), await tokenVersion(env, deps)) ? s : null;
   } catch { return null; } // bad encryption key etc: fail closed, generic 401/503 upstream
 }
 const partial = (section, e) => ({ section, code: e?.code || (e?.status ? `google_${e.status}` : "unavailable"),
@@ -248,6 +258,10 @@ async function api(req, env, deps, url) {
       const offset = clampInt(url.searchParams.get("offset"), 0, 0, 100000);
       const limit = clampInt(url.searchParams.get("limit"), 20, 1, 50);
       try {
+        // Binding enforced exactly as on MCP targeted reads (lockdown [] or
+        // another location -> refused before any Google call), and audited.
+        await deps.enforceClientBinding(env, id, [al]);
+        await deps.audit?.(env, id, "dashboard_reviews_read", al);
         const c = await deps.clientFor(env, id);
         const all = await c.listReviews(al);
         const summary = summarizeReviews(all);
@@ -388,11 +402,11 @@ export function liveAppHtml() {
     <div class="palette" role="dialog" aria-modal="true" aria-label="Search dashboard">
       <label class="sr-only" for="palette-input">Search sections and clients</label>
       <input id="palette-input" type="search" placeholder="Go to section or client…" autocomplete="off"
-        role="combobox" aria-expanded="true" aria-controls="palette-list" aria-activedescendant="">
+        role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="palette-list" aria-activedescendant="">
       <ul id="palette-list" role="listbox" aria-label="Results"></ul>
     </div>
   </div>
-  <div class="toasts" id="toasts" aria-live="polite"></div>`);
+  <div class="toasts" id="toasts"></div>`);
 }
 
 export const APP_JS = `// OpenGBiz live dashboard client. Same-origin fetch only; session is an
@@ -1148,6 +1162,7 @@ if (paletteInput) {
       var item = paletteItems[paletteIndex];
       if (item) { closePalette(); item.run(); }
     } else if (ev.key === "Escape") { ev.preventDefault(); closePalette(); }
+    else if (ev.key === "Tab") { ev.preventDefault(); paletteInput.focus(); } // modal trap: input is the only focusable
   });
 }
 document.addEventListener("keydown", function (ev) {
@@ -1199,7 +1214,7 @@ export async function handleDashboardRoute(req, env, deps) {
     let session;
     try {
       session = await signState(await deps.deriveBits(env, "gbp-dashboard-session-v1"),
-        { scope: "viewer", nonce: crypto.randomUUID(),
+        { scope: "viewer", nonce: crypto.randomUUID(), tv: await tokenVersion(env, deps),
           exp: Date.now() + SESSION_MAX_AGE * 1000 });
     } catch { return apiError("server_misconfigured", "service unavailable", 503); }
     await deps.audit?.(env, null, "dashboard_login", "viewer session issued");

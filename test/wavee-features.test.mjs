@@ -23,6 +23,16 @@ function fakeDb() {
     async first() {
       if (/COUNT\(\*\).*gbp_approvals/.test(sql))
         return { n: tables.approvals.filter(a => !a.used && a.expires_at > this.args[0]).length };
+      if (/COUNT\(\*\).*gbp_proposals/.test(sql)) {
+        const cid = /client_id=\?/.test(sql) ? this.args[0] : null;
+        const now = this.args[this.args.length - 1];
+        return { n: tables.proposals.filter(p => p.status === "pending" &&
+          p.expires_at > now && (!cid || p.client_id === cid)).length }; }
+      if (/FROM gbp_proposals WHERE client_id=\? AND payload_hash=\?/.test(sql)) {
+        const p = tables.proposals.find(x => x.client_id === this.args[0] &&
+          x.payload_hash === this.args[1] && x.status === "pending" &&
+          x.expires_at > this.args[2]);
+        return p ? { id: p.id, expires_at: p.expires_at } : null; }
       if (/FROM gbp_proposals WHERE id=\?/.test(sql))
         return tables.proposals.find(p => p.id === this.args[0]) || null;
       if (/FROM gbp_clients WHERE id=\?/.test(sql)) {
@@ -35,10 +45,18 @@ function fakeDb() {
       return null; },
     async all() {
       if (/FROM gbp_proposals/.test(sql)) {
-        const [clientId, , limit] = this.args;
-        return { results: tables.proposals
-          .filter(p => !clientId || p.client_id === clientId)
-          .slice().reverse().slice(0, limit) }; }
+        const limit = this.args[this.args.length - 1];
+        const clientId = this.args[this.args.length - 3];
+        const now = new Date().toISOString();
+        let rows = tables.proposals.filter(p => !clientId || p.client_id === clientId);
+        if (/status='pending' AND expires_at>/.test(sql))
+          rows = rows.filter(p => p.status === "pending" && p.expires_at > now);
+        else if (/status='expired' OR/.test(sql))
+          rows = rows.filter(p => p.status === "expired" ||
+            (p.status === "pending" && p.expires_at <= now));
+        else if (/WHERE status=\?/.test(sql))
+          rows = rows.filter(p => p.status === this.args[0]);
+        return { results: rows.slice().reverse().slice(0, limit) }; }
       if (/FROM gbp_audit_log/.test(sql)) {
         const [clientId, , tool, , cursor, , limit] = this.args;
         return { results: tables.audit.filter(r =>
@@ -371,4 +389,32 @@ test("migration 0006 is idempotent; UI components present + a11y hooks", () => {
     "aria-sort", "ctrlKey", "pending_proposals"])
     assert.ok(APP_JS.includes(needle), needle);
   assert.doesNotMatch(APP_JS, /innerHTML/);
+});
+
+test("waveF M1/M3/M2: session dies on token rotation, approval_id never listed, duplicate proposal deduped", async () => {
+  const e = env(); await seed(e);
+  const made = await callTool(e, "gbp_propose_write",
+    { tool: "gbp_reply_review", payload: PAYLOAD });
+  const dup = await callTool(e, "gbp_propose_write",
+    { tool: "gbp_reply_review", payload: PAYLOAD });
+  assert.equal(dup.duplicate, true);
+  assert.equal(dup.proposal_id, made.proposal_id);
+  assert.equal(e.DB.tables.proposals.length, 1);
+  const appr = await worker.fetch(
+    req(`/proposals/${made.proposal_id}/approve`, APPR, {}), e);
+  assert.equal(appr.status, 200);
+  assert.ok((await appr.json()).approval_id, "approver still receives approval_id");
+  const listed = await callTool(e, "gbp_list_proposals", { status: "approved" });
+  assert.equal(listed.count, 1);
+  assert.equal("approval_id" in listed.proposals[0], false,
+    "agent must not learn the execution capability by polling");
+  const login = await worker.fetch(req("/api/session/login", null, { token: DASH }), e);
+  const cookie = login.headers.get("set-cookie").split(";")[0];
+  const okRes = await worker.fetch(new Request(
+    "https://x/api/dashboard/bootstrap", { headers: { cookie } }), e);
+  assert.equal(okRes.status, 200);
+  e.DASHBOARD_BEARER_TOKEN = "rotated-dashboard-bearer-000";
+  const dead = await worker.fetch(new Request(
+    "https://x/api/dashboard/bootstrap", { headers: { cookie } }), e);
+  assert.equal(dead.status, 401, "rotating dashboard token revokes sessions");
 });

@@ -17,6 +17,4 @@ TOKEN_ENCRYPTION_KEY=
 # ONLY in the x-pubsub-secret header — a ?token= query value is rejected.
 # Direct Google Pub/Sub push cannot set custom headers; see DEPLOY.md.
 PUBSUB_SECRET=
-# Reserved for the authenticated dashboard (not read by v2.6.0 code):
-# DASHBOARD_BEARER_TOKEN=
 GOOGLE_APP_STATUS=testing
