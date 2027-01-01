@@ -6,6 +6,19 @@ semantic versioning. A code release is not a deployment: upgrading a live
 Worker additionally requires the pre-deploy gate in `DEPLOY.md` (migrations
 first, secrets as Secret bindings, distinct approval token).
 
+## [2.15.0] — 2027-01-02
+
+### Added
+- Landing v3: animated high-end marketing page, still one self-contained
+  Worker response (inline spring/WAAPI motion, no CDN or external assets,
+  CSP first-party, `prefers-reduced-motion` respected, readable with JS
+  off). $0 self-host vs $12 hosted hero, interactive approval-queue demo
+  (sample data, approve/edit/skip), scroll reveals, counters, honest
+  feature marquee, currency (USD/INR) + billing (annual/monthly) pricing
+  toggles, onboarding flow, MCP/agent section with copyable endpoint,
+  branding mark shared with `/start`, which gained entrance motion and
+  the same brand tokens.
+
 ## [2.14.0] — 2027-01-01
 
 ### Added

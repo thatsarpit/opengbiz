@@ -1325,7 +1325,7 @@ export default {
         completeness: locationCompleteness(await c.getLocation().catch(() => null) || {},
           { photosCount: Array.isArray(demoMedia) ? demoMedia.length : null }) });
       return json({ demo: true, note: "Sample data. No Google account needed. Try MCP tools with client_id=demo, or open /dashboard.", report }); }
-    if (path === "/") return html(landingHtml());
+    if (path === "/") return html(landingHtml(), { script: true });
     if (path === "/start") return html(startHtml(url.searchParams.get("plan") || "solo"), { script: true });
     if (path === "/pricing") return new Response(null, { status: 302, headers: { location: "/#pricing", ...SEC_HEADERS } });
     if (path === "/login" || path === "/launches")

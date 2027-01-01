@@ -13,11 +13,11 @@ export function startHtml(planId = "solo") {
 <title>Start ${APP_NAME} — self-serve onboarding</title>
 <meta name="description" content="Start OpenGBiz hosted: pick a plan, connect your Google Business Profile, approve your first reply drafts.">
 <style>
-:root{color-scheme:light dark;--bg:#fafafa;--fg:#09090b;--muted:#52525b;--card:#fff;--border:#e4e4e7;--soft:#f4f4f5;--green:#15803d}
-@media(prefers-color-scheme:dark){:root{--bg:#09090b;--fg:#fafafa;--muted:#a1a1aa;--card:#111113;--border:#27272a;--soft:#18181b;--green:#4ade80}}
+:root{color-scheme:light dark;--bg:#f6f7f4;--fg:#0a0f0d;--muted:#4d5a52;--card:#fff;--border:#dde3dc;--soft:#eef1ec;--green:#0c6b3f;--spring:cubic-bezier(.22,1.25,.36,1)}
+@media(prefers-color-scheme:dark){:root{--bg:#070908;--fg:#f2f5f1;--muted:#a7b3aa;--card:#101410;--border:#232b24;--soft:#0c100d;--green:#3dd68c}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font-family:ui-sans-system,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;line-height:1.55}
 .wrap{max-width:880px;margin:0 auto;padding:28px 20px 64px}a{color:inherit}
-.logo{font-weight:750;text-decoration:none;font-size:18px}h1{font-size:clamp(30px,5vw,44px);letter-spacing:-.035em;line-height:1.08;margin:28px 0 12px}
+.logo{display:inline-flex;align-items:center;gap:10px;font-weight:780;letter-spacing:-.02em;text-decoration:none;font-size:19px}.mark{width:34px;height:34px;color:var(--fg)}.rise{animation:rise .8s var(--spring) both}@keyframes rise{from{opacity:0;transform:translateY(20px)}to{opacity:1;transform:none}}.step{transition:transform .4s var(--spring),box-shadow .4s}.step:hover{transform:translateY(-3px)}.plan{transition:transform .35s var(--spring),border-color .25s}.plan:hover{transform:translateY(-2px)}.btn{transition:transform .35s var(--spring)}.btn:hover{transform:translateY(-2px)}@media(prefers-reduced-motion:reduce){*{animation-duration:.001s!important;transition-duration:.001s!important}}h1{font-size:clamp(30px,5vw,44px);letter-spacing:-.035em;line-height:1.08;margin:28px 0 12px}
 .lede{color:var(--muted);font-size:17px;max-width:680px}
 .steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin:28px 0}
 .step{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:18px}.step b{display:block;margin-bottom:6px}.step p{margin:0;color:var(--muted);font-size:14.5px}
@@ -33,16 +33,16 @@ input[type=text],select{font:inherit;font-size:16px;min-height:48px;padding:0 14
 .checks{display:grid;gap:9px;color:var(--muted)}.checks b{color:var(--fg)}
 :focus-visible{outline:2px solid currentColor;outline-offset:3px}
 </style></head><body><main class="wrap">
-<a class="logo" href="/">← ${APP_NAME}</a>
-<h1>Start in about ten minutes.</h1>
+<a class="logo" href="/"><svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="15" fill="currentColor"/><path d="M32 9c-8.3 0-15 6.7-15 14.8C17 34.6 32 54 32 54s15-19.4 15-30.2C47 15.7 40.3 9 32 9z" fill="none" stroke="var(--bg)" stroke-width="3.6"/><path d="M24.8 24.6l5 5 9.4-10" fill="none" stroke="#2fbf71" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/></svg>${APP_NAME}</a>
+<h1 class="rise">Start in about ten minutes.<br>$0 self-host, hosted from $12.</h1>
 <p class="lede">Pick a plan, tell us about the business, and continue on WhatsApp. We confirm your hosted slot and exact total before any payment — online checkout opens once Google verification and payments are live. Nothing on this page is stored; it only prepares your WhatsApp message.</p>
-<div class="steps">
+<div class="steps rise" style="animation-delay:.12s">
 <div class="step"><span class="num">STEP 1</span><b>Pick a plan</b><p>Solo, Growth or Agency. Approval safety is included on every plan.</p></div>
 <div class="step"><span class="num">STEP 2</span><b>Connect Google</b><p>One Allow click on a signed, single-use link. Your profile stays yours; disconnect revokes access.</p></div>
 <div class="step"><span class="num">STEP 3</span><b>Choose locations</b><p>We bind only the locations you pick. Nothing else can be read or changed.</p></div>
 <div class="step"><span class="num">STEP 4</span><b>Approve first drafts</b><p>First sync pulls reviews and profile health. You approve every reply before it posts.</p></div>
 </div>
-<form id="start-form">
+<form id="start-form" class="rise" style="animation-delay:.2s">
 <fieldset><legend>Plan (annual billing)</legend>${options}</fieldset>
 <label class="field">Business name<input type="text" id="business" autocomplete="organization" placeholder="e.g. Demo Café" maxlength="80"></label>
 <label class="field">City and country<input type="text" id="place" autocomplete="address-level2" placeholder="e.g. Pune, India" maxlength="80"></label>
