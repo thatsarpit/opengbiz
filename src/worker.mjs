@@ -28,6 +28,8 @@ import { validatePost, validateScheduledPost, runScheduler } from "./scheduler.m
 import { onboardingStatus, tokenAlerts, validateMedia } from "./onboarding.mjs";
 import { demoDashboardHtml, docsHtml, openApiJson } from "./pages.mjs";
 import { landingHtml } from "./landing.mjs";
+import { pricingForCountry } from "./pricing.mjs";
+import { razorpayConfigured, paddleConfigured, createRazorpaySubscription, handleRazorpayWebhook } from "./payments.mjs";
 import { startHtml } from "./start.mjs";
 import { privacyHtml, termsHtml, robotsTxt, sitemapXml, FAVICON_SVG } from "./legal.mjs";
 import { handleDashboardRoute } from "./dashboard-api.mjs";
@@ -1107,8 +1109,8 @@ export default {
   try {
     const url = new URL(req.url);
     const path = url.pathname;
-    const getOnly = ["/", "/start", "/pricing", "/login", "/launches", "/connect", "/oauth/callback", "/demo", "/dashboard", "/app", "/docs", "/openapi.json", "/health", "/gbp", "/gbp/privacy", "/privacy", "/terms", "/robots.txt", "/sitemap.xml", "/favicon.svg"];
-    const postOnly = ["/pubsub", "/approvals", "/connect-link", "/client-bindings", "/scoped-tokens", CRON_PATH];
+    const getOnly = ["/", "/start", "/pricing", "/login", "/launches", "/connect", "/oauth/callback", "/demo", "/dashboard", "/app", "/docs", "/openapi.json", "/health", "/gbp", "/gbp/privacy", "/privacy", "/terms", "/robots.txt", "/sitemap.xml", "/favicon.svg", "/api/pricing"];
+    const postOnly = ["/api/checkout/razorpay", "/api/webhooks/razorpay", "/pubsub", "/approvals", "/connect-link", "/client-bindings", "/scoped-tokens", CRON_PATH];
     const proposalAction = path.match(/^\/proposals\/([A-Za-z0-9-]{1,64})\/(approve|reject)$/);
     const disconnectPath = path.match(/^\/clients\/([a-z0-9][a-z0-9-]{0,63})\/disconnect$/);
     if ((proposalAction || disconnectPath) && req.method !== "POST")
@@ -1422,6 +1424,25 @@ export default {
         completeness: locationCompleteness(await c.getLocation().catch(() => null) || {},
           { photosCount: Array.isArray(demoMedia) ? demoMedia.length : null }) });
       return json({ demo: true, note: "Sample data. No Google account needed. Try MCP tools with client_id=demo, or open /dashboard.", report }); }
+    if (path === "/api/pricing") { // geo preview only; checkout re-derives from billing country
+      const preview = url.searchParams.get("country");
+      const country = preview && /^[A-Za-z]{2}$/.test(preview) ? preview : (req.cf?.country || null);
+      return json({ ...pricingForCountry(country), preview: Boolean(preview),
+        checkout_live: razorpayConfigured(env) || paddleConfigured(env) }); }
+    if (path === "/api/checkout/razorpay") {
+      const gate = rateGate(limiters.approvals, req); if (gate) return gate;
+      if (!razorpayConfigured(env))
+        return json({ error: { code: "payments_unconfigured", message: "checkout not live yet; join via /start or WhatsApp", retryable: false } }, 503);
+      try { return json(await createRazorpaySubscription(env, await readJsonBody(req, 16384)), 201); }
+      catch (e) { return json({ error: { code: e.code || "internal", message: e.message, retryable: false } },
+        e.code === "payments_unconfigured" ? 503 : e.code === "region_mismatch" ? 409 : 400); } }
+    if (path === "/api/webhooks/razorpay") {
+      const raw = await req.text();
+      if (raw.length > 262144) return json({ error: { code: "invalid_argument", message: "body too large", retryable: false } }, 413);
+      try { return json(await handleRazorpayWebhook(env, raw,
+        req.headers.get("x-razorpay-signature"), req.headers.get("x-razorpay-event-id"))); }
+      catch (e) { return json({ error: { code: e.code || "internal", message: e.message, retryable: false } },
+        e.code === "invalid_signature" ? 401 : /no such table/i.test(String(e.message)) ? 503 : 400); } }
     if (path === "/") return html(landingHtml(canonicalOrigin(env, url)), { script: true, cache: true });
     if (path === "/start") return html(startHtml(url.searchParams.get("plan") || "solo"), { script: true });
     if (path === "/pricing") return new Response(null, { status: 302, headers: { location: "/#pricing", ...SEC_HEADERS } });
@@ -1434,7 +1455,7 @@ export default {
     if (path === "/health") { const lastCron = await lastCronRunAt(env);
       return json({ ok: true, service: "gbp-api", app: APP_NAME, version: VERSION, oauth_configured: oauthConfigured(env),
         cron_configured: cronTokenConfigured(env), tenancy_enabled: tenancyEnabled(env),
-        billing_webhooks_enabled: billingWebhooksEnabled(env), last_cron_run_at: lastCron, cron_stale: cronStale(lastCron),
+        billing_webhooks_enabled: billingWebhooksEnabled(env), payments_configured: razorpayConfigured(env) || paddleConfigured(env), last_cron_run_at: lastCron, cron_stale: cronStale(lastCron),
         time: new Date().toISOString() }); }
     // Canonical legal pages (exact OAuth consent-screen URLs). Legacy
     // /gbp + /gbp/privacy redirect so there is one homepage/privacy URL.
@@ -1607,7 +1628,7 @@ export default {
     const gate = authGate(req, env, "mcp");
     if (gate) return gate;
     return json({ service: "gbp-api", app: APP_NAME, version: VERSION,
-      endpoints: ["/", "/start", "/pricing", "/login", "/health", "/demo", "/dashboard", "/docs", "/openapi.json", "/privacy", "/terms", "/robots.txt", "/sitemap.xml", "/connect", "/oauth/callback", "/mcp", "/approvals", "/connect-link", "/client-bindings", "/proposals", "/proposals/{id}/approve", "/proposals/{id}/reject", "/clients/{id}/disconnect", "/pubsub", "/scoped-tokens", "/internal/cron/run-scheduled", "/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-authorization-server", "/oauth/register", "/oauth/authorize", "/oauth/token", "/oauth/revoke", "/api/tenant/me", "/api/tenant/clients", "/api/tenant/approvals", "/api/tenant/proposals/{id}/approve", "/api/tenant/proposals/{id}/reject", "/webhooks/paddle", "/webhooks/razorpay"] });
+      endpoints: ["/", "/start", "/pricing", "/login", "/health", "/demo", "/dashboard", "/docs", "/openapi.json", "/privacy", "/terms", "/robots.txt", "/sitemap.xml", "/connect", "/oauth/callback", "/mcp", "/approvals", "/connect-link", "/client-bindings", "/proposals", "/proposals/{id}/approve", "/proposals/{id}/reject", "/clients/{id}/disconnect", "/pubsub", "/scoped-tokens", "/internal/cron/run-scheduled", "/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-authorization-server", "/oauth/register", "/oauth/authorize", "/oauth/token", "/oauth/revoke", "/api/tenant/me", "/api/tenant/clients", "/api/tenant/approvals", "/api/tenant/proposals/{id}/approve", "/api/tenant/proposals/{id}/reject", "/api/pricing", "/api/checkout/razorpay", "/api/webhooks/razorpay", "/webhooks/paddle", "/webhooks/razorpay"] });
   } catch (e) {
     if (e.code === "payload_too_large" || e.code === "invalid_json")
       return json({ error: { code: e.code, message: e.message, retryable: false } }, e.code === "payload_too_large" ? 413 : 400);

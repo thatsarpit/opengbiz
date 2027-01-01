@@ -216,7 +216,7 @@ th,td{padding:11px 10px;font-size:13.5px}.flow{grid-template-columns:1fr}
 <section id="pricing"><p class="eyebrow reveal">Pricing</p><h2 class="reveal">Published pricing. No sales call to learn it.</h2>
 <p class="lede reveal">Cheap on purpose: the code is open source and runs on Cloudflare's free tier, so hosting you costs us little. What you still pay for, plainly: your Google account is yours; WhatsApp messaging fees, if you ever send templates, are Meta's.</p>
 <div class="toggles reveal">
-<span class="seg" role="group" aria-label="Currency"><button type="button" data-cur="usd" aria-pressed="true">USD $</button><button type="button" data-cur="inr" aria-pressed="false">INR ₹</button></span>
+<span class="seg" role="group" aria-label="Currency"><button type="button" data-cur="usd" aria-pressed="true">USD $</button><button type="button" data-cur="inr" aria-pressed="false">INR ₹</button><button type="button" data-cur="local" aria-pressed="false" id="local-cur" hidden>Local</button></span>
 <span class="seg" role="group" aria-label="Billing"><button type="button" data-bill="annual" aria-pressed="true">Annual</button><button type="button" data-bill="monthly" aria-pressed="false">Monthly</button></span>
 </div>
 <div class="plans">
@@ -227,7 +227,7 @@ th,td{padding:11px 10px;font-size:13.5px}.flow{grid-template-columns:1fr}
 <a class="btn magnetic" href="${GH}">Get it on GitHub</a></article>
 ${PLANS.map((p, i) => planCard(p, i === 0)).join("")}
 </div>
-<p class="note reveal">Annual prices per month; monthly is about 25% more. India in INR, elsewhere USD. Approval safety included on every plan, never a paid add-on. Done-for-you onboarding $49 / ₹2,499 one-time. Exact total confirmed before payment.</p>
+<p class="note reveal">Annual prices per month; monthly is about 25% more. Regional pricing by billing country — your local price loads automatically where available. Approval safety included on every plan, never a paid add-on. Done-for-you onboarding $49 / ₹2,499 one-time. Exact total confirmed before payment.</p>
 </section>
 
 <div class="dark reveal" id="agents"><p class="eyebrow">For agents &amp; developers</p><h2>Your agent can run the queue. It still can't approve.</h2>
@@ -357,6 +357,28 @@ document.querySelectorAll("[data-cur]").forEach(function(b){ b.addEventListener(
   cur=b.dataset.cur; document.querySelectorAll("[data-cur]").forEach(function(x){x.setAttribute("aria-pressed",x===b)}); renderPrices(); }); });
 document.querySelectorAll("[data-bill]").forEach(function(b){ b.addEventListener("click",function(){
   bill=b.dataset.bill; document.querySelectorAll("[data-bill]").forEach(function(x){x.setAttribute("aria-pressed",x===b)}); renderPrices(); }); });
+var localPrices=null;
+fetch("/api/pricing").then(function(r){return r.json()}).then(function(d){
+  if(!d||!d.plans||d.currency==="USD")return;
+  localPrices=d; var b=document.getElementById("local-cur");
+  b.hidden=false; b.textContent=d.currency+" "+(d.plans[0].annual.symbol||"");
+  cur="local"; document.querySelectorAll("[data-cur]").forEach(function(x){x.setAttribute("aria-pressed",x===b)}); renderPrices();
+}).catch(function(){});
+var _renderPrices=renderPrices;
+renderPrices=function(){
+  if(cur==="local"&&localPrices){
+    document.querySelectorAll(".price[data-usd]").forEach(function(el,i){
+      var p=localPrices.plans[i]; if(!p)return;
+      var v=bill==="monthly"?p.monthly:p.annual;
+      el.querySelector(".cur").textContent=v.symbol;
+      el.querySelector(".amt").textContent=v.amount.toLocaleString(v.locale);
+    });
+    document.querySelectorAll(".alt[data-alt-usd]").forEach(function(el){el.textContent=localPrices.tax_note;});
+    document.querySelectorAll(".terms[data-terms-annual]").forEach(function(el){el.textContent=bill==="monthly"?el.dataset.termsMonthly:el.dataset.termsAnnual;});
+    return;
+  }
+  _renderPrices();
+};
 document.querySelectorAll("[data-copy]").forEach(function(b){ b.addEventListener("click",function(){
   var done=function(){ b.textContent="Copied ✓"; setTimeout(function(){b.textContent="Copy"},1600); };
   if(navigator.clipboard) navigator.clipboard.writeText(b.dataset.copy).then(done,done); else done();

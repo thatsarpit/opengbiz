@@ -48,7 +48,7 @@ CANONICAL_ORIGIN = ""
 MCP_ALLOWED_ORIGINS = ""
 
 # D1 binding. The code reads env.DB and uses gbp_-prefixed tables only, so:
-#  - Fresh install: create a new D1 (above) and apply migrations 0001-0010.
+#  - Fresh install: create a new D1 (above) and apply migrations 0001-0011.
 #  - Existing/shared D1 (e.g. an account at its D1 database limit): point
 #    database_name/database_id at that existing database instead. The gbp_
 #    tables coexist with other apps' tables; no other table is touched.
@@ -79,6 +79,10 @@ migrations_dir = "migrations"
 #   OAUTH_OPERATOR_TOKEN    optional; enables the OAuth 2.1 AS for MCP
 #                           clients (>=32 chars, distinct from all above,
 #                           requires CANONICAL_ORIGIN + migration 0008)
+#   RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET / RAZORPAY_WEBHOOK_SECRET
+#                   optional; India-INR checkout, 503 until set (docs/payments-regional-pricing.md)
+#   RAZORPAY_PLAN_<PLAN>_<ANNUAL|MONTHLY>  Razorpay plan ids (non-secret, still keep out of git)
+#   PADDLE_API_KEY / PADDLE_WEBHOOK_SECRET  optional MoR rail (design in docs)
 #   CRON_BEARER_TOKEN       optional; >=32 chars, distinct from every other
 #                           token; enables POST /internal/cron/run-scheduled
 #                           for external schedulers (docs/cron-scheduler.md)

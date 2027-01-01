@@ -112,12 +112,14 @@ npx wrangler d1 migrations list <db> --remote
 | `0008_oauth.sql` | OAuth 2.1 AS tables (clients/pending/codes/grants/tokens, hashed) | Yes (`IF NOT EXISTS`); required before enabling OAuth |
 | `0009_scoped_tokens.sql` | per-client scoped MCP tokens (hashed) | Yes (`IF NOT EXISTS`) |
 | `0010_epoch_pubsub_snapshots.sql` | scheduled-post epoch, Pub/Sub composite dedupe, report snapshots | **No — exactly once** (`ALTER TABLE`s; legacy queued posts fail closed and are cancelled by cron — re-queue after applying) |
+| `0011_payments.sql` | payment entitlements + idempotent webhook events | Yes (`IF NOT EXISTS`) |
 
 Apply migrations in filename order `0001` → `0010`;
 `migrations-draft/0011_tenancy_billing.sql` is a reviewed-design draft for
 commercial tenancy/billing: it is **not** applied by `migrations apply`,
 must not be run by hand, and is promoted into `migrations/` only in the
 change that enables tenancy (docs/multi-tenancy.md launch gates). `0003`, `0005`,
+Apply migrations in filename order `0001` → `0011`; `0003`, `0005`,
 `0007` and `0010` are run-once (tracked migrations handle this — never re-run them by
 hand). Never edit or rename a migration that has been applied anywhere —
 tracking is by file name. The Worker degrades honestly pre-`0006`: proposal
@@ -190,6 +192,8 @@ in the dashboard: Worker → Settings → Variables and Secrets → Add → type
 | `RAZORPAY_WEBHOOK_SECRET` | Secret | For Razorpay webhooks | Razorpay webhook secret (not the API key secret); must differ from every operator lane token or the receiver stays disabled (503). |
 | `PADDLE_PRICE_PLAN_MAP` | Var | For Paddle webhooks | JSON mapping Paddle price ids to internal plan ids, e.g. `{"pri_...":"solo"}`. Unmapped prices grant nothing. |
 | `RAZORPAY_PLAN_PLAN_MAP` | Var | For Razorpay webhooks | JSON mapping Razorpay plan ids to internal plan ids, e.g. `{"plan_...":"solo"}`. Unmapped plans grant nothing. |
+| `RAZORPAY_KEY_ID` / `RAZORPAY_KEY_SECRET` / `RAZORPAY_WEBHOOK_SECRET` | Secret | Optional | India-INR checkout; unset ⇒ checkout 503. Plan ids `RAZORPAY_PLAN_<PLAN>_<ANNUAL\|MONTHLY>`. See docs/payments-regional-pricing.md. |
+| `PADDLE_API_KEY` / `PADDLE_WEBHOOK_SECRET` | Secret | Optional | Merchant-of-record rail for international buyers (design in docs/payments-regional-pricing.md). |
 
 Rotation notes: rotating `MCP_BEARER_TOKEN`/`APPROVAL_BEARER_TOKEN` is a
 config change on the holder's side only. Rotating `PUBSUB_SECRET` means
@@ -311,7 +315,7 @@ version from `/health`). Rollback restores Worker code; it does **not** undo
 D1 migrations, secret changes, or Google-side settings — re-check secret
 names (§5) and the cron trigger after rolling back.
 
-**Migration reversibility:** migrations 0001–0010 are additive only (new
+**Migration reversibility:** migrations 0001–0011 are additive only (new
 tables, new indexes, columns with defaults). There are no down
 migrations, and none are needed for rollback: the old Worker ignores the new
 tables/columns, so leave the schema in place. Never drop `gbp_` tables to

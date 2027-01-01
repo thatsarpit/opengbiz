@@ -17,3 +17,4 @@ Start with the [README](../README.md) for the 5-minute demo. Worked examples
 - [Architecture](architecture.md) — platform design, threat model, rate limiting, onboarding, launch gates.
 - [Multi-tenancy](multi-tenancy.md) — org/user/role/plan design, tenant sessions, isolation invariants, launch gates (gated off, not deployed).
 - [Billing](billing.md) — Paddle/Razorpay webhook + entitlement design, idempotency, reconciliation (no live keys, checkout not built).
+- [Regional pricing + payments](payments-regional-pricing.md) — PPP bands, Razorpay/Paddle dual rail, geo pricing, entitlements.
