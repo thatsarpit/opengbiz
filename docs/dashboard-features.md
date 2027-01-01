@@ -21,7 +21,7 @@ OpenGBiz includes them at Solo $12 / ₹499. White-label is the agency gate.
 | Auto-draft rules (stars + keyword → template) | Logic shipped v2.17 | `evaluateDraftRules`; **never auto-posts**, 1–3★ always human |
 | Approval queue: proposals, exact payload, epoch invalidation | Shipped | Viewer read-only; approval token decides |
 | Bulk approve | Planned | Deliberately absent: exact-payload review per item first; bulk only with per-item diff |
-| Posts: create/schedule/list, operator view, media | Shipped (MCP) | Calendar UI + recurring posts planned |
+| Posts: create/schedule/list, operator view, media | Shipped (MCP) | Calendar list shipped v2.19; composer/recurring planned |
 | Q&A | Blocked | Google discontinued Q&A API 3 Nov 2025; replace with FAQ/services completeness |
 | Profile editor: hours/photos/services/categories | Partial | Audit + completeness shipped; editor writes approval-gated via MCP, form UI planned |
 | Performance/keywords, weekly report v2, snapshots | Shipped | Copy + JSON export + print/PDF v2.17; scheduled email planned |

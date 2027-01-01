@@ -38,6 +38,7 @@ export function openApiJson(tools) {
       "/api/dashboard/bootstrap": { get: { summary: "Dashboard bootstrap: clients (no emails), token alerts, active approvals (session required)" } },
       "/api/dashboard/clients/{id}/overview": { get: { summary: "Live overview: weekly report + profile audit, partial_errors on section failure (session required)" } },
       "/api/dashboard/clients/{id}/reviews": { get: { summary: "Live reviews inbox with drafts, server-side filter/search/pagination (session required)" } },
+      "/api/dashboard/clients/{id}/posts": { get: { summary: "Posts operator: scheduled + published merged, filter/sort/search/topic, counts (session required)" } },
       "/api/dashboard/approvals": { get: { summary: "Proposal queue (pending/decided) + active approval count; viewer read-only, deciding needs approval token (session required)" } },
       "/proposals": { post: { summary: "Agent creates a pending proposal (MCP bearer) — NOT an approval", security: [{ bearer: [] }] },
         get: { summary: "List proposals (approval bearer)", security: [{ bearer: [] }] } },

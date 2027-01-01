@@ -67,3 +67,12 @@ test("dashboard UI: settings/templates sections, bulk + local-only labels", () =
   assert.match(APP_JS, /local-only|this browser only/i);
   assert.doesNotMatch(APP_JS, /innerHTML|eval\(/);
 });
+
+test("posts operator dashboard: endpoint validation + UI hooks", async () => {
+  const { liveAppHtml: html } = await import("../src/dashboard-api.mjs");
+  const page = html();
+  for (const s of ["post-filter", "post-topic", "post-search", "data-posts-list",
+    "data-approval-status", "data-approvals-list"]) assert.ok(page.includes(s), s);
+  assert.match(APP_JS, /loadPosts/); assert.match(APP_JS, /renderPosts/);
+  assert.match(APP_JS, /Load more audit entries/);
+});

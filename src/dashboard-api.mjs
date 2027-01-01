@@ -23,6 +23,7 @@ import { summarizeReviews, compactReview } from "./gbp.mjs";
 import { bulkDrafts, TEMPLATE_CATALOG } from "./templates.mjs";
 import { listProposals } from "./proposals.mjs";
 import { filterReviews, ratingTrend, REVIEW_FILTERS, REVIEW_SORTS } from "./insights.mjs";
+import { POST_LIST_FILTERS, POST_LIST_SORTS } from "./posts-operator.mjs";
 import { tokenAlerts } from "./onboarding.mjs";
 import { secretConfigured, timingSafeEqualStr, redactSecrets, isClientId,
   isAccountLocation, isLocationName, createRateLimiter, signState, verifyState,
@@ -180,10 +181,13 @@ async function api(req, env, deps, url) {
     const clientId = url.searchParams.get("client_id") || null;
     if (clientId && !isClientId(clientId))
       return apiError("invalid_argument", "client_id must be a lowercase slug", 400);
+    const tool = url.searchParams.get("tool") || null;
+    if (tool && !/^[a-z0-9_]{1,64}$/.test(tool))
+      return apiError("invalid_argument", "tool invalid", 400);
     const limit = clampInt(url.searchParams.get("limit"), 50, 1, 100);
     const cursorRaw = url.searchParams.get("cursor");
     const cursor = cursorRaw === null ? null : clampInt(cursorRaw, 0, 0, Number.MAX_SAFE_INTEGER) || null;
-    return envelope(await auditPage(env, { clientId, cursor, limit }));
+    return envelope(await auditPage(env, { clientId, cursor, limit, tool }));
   }
   if (seg[2] === "clients" && seg[3]) {
     const id = decodeURIComponent(seg[3]);
@@ -301,6 +305,29 @@ async function api(req, env, deps, url) {
         { client_id: id, status })); }
       catch (e) { return fail(e); }
     }
+    if (sub === "posts") {
+      const al = url.searchParams.get("account_location") || "";
+      if (!isAccountLocation(al))
+        return apiError("invalid_argument", "account_location must be accounts/{id}/locations/{id}", 400);
+      const filter = url.searchParams.get("filter") || "all";
+      if (!POST_LIST_FILTERS.includes(filter))
+        return apiError("invalid_argument", `filter must be ${POST_LIST_FILTERS.join("|")}`, 400);
+      const sort = url.searchParams.get("sort") || "operator";
+      if (!POST_LIST_SORTS.includes(sort))
+        return apiError("invalid_argument", `sort must be ${POST_LIST_SORTS.join("|")}`, 400);
+      const topic = url.searchParams.get("topic_type") || undefined;
+      if (topic && !["STANDARD", "EVENT", "OFFER", "ALERT"].includes(topic.toUpperCase()))
+        return apiError("invalid_argument", "topic_type must be STANDARD|EVENT|OFFER|ALERT", 400);
+      try {
+        await deps.enforceClientBinding(env, id, [al]);
+        await deps.audit?.(env, id, "dashboard_posts_read", al);
+        return envelope(await deps.callTool(env, "gbp_posts_operator",
+          { client_id: id, account_location: al, filter, sort,
+            topic_type: topic, q: (url.searchParams.get("q") || "").slice(0, 120),
+            limit: clampInt(url.searchParams.get("limit"), 50, 1, 100),
+            offset: clampInt(url.searchParams.get("offset"), 0, 0, 100000) }));
+      } catch (e) { return fail(e); }
+    }
   }
   return apiError("not_found", "unknown dashboard endpoint", 404);
 }
@@ -308,7 +335,7 @@ async function api(req, env, deps, url) {
 // --- Live app shell + login (SSR skeleton; data loads from /api/dashboard/*) -
 const SECTIONS = [["overview", "Overview"], ["reviews", "Reviews"], ["approvals", "Approvals"],
   ["clients", "Clients"], ["report", "Weekly report"], ["templates", "Templates & voice"],
-  ["onboarding", "Onboarding"], ["scheduled", "Scheduled posts"],
+  ["onboarding", "Onboarding"], ["scheduled", "Posts"],
   ["settings", "Settings"], ["health", "Health"], ["audit", "Audit log"]];
 const skeleton = n => `<div class="grid kpis" aria-hidden="true">${'<div class="skeleton"></div>'.repeat(n)}</div>`;
 function shell(title, main) {
@@ -398,12 +425,38 @@ export function liveAppHtml() {
         <button type="button" class="btn btn-outline btn-sm" id="bulk-json">Export JSON</button>
         <span class="muted small" id="bulk-count" role="status">0 selected · tags, assignee and notes are this browser only until tenant accounts ship</span></div>
        <div data-reviews-list aria-busy="true">${skeleton(3)}</div>`)}
-    ${section("approvals", "Approval queue", "Agent proposals awaiting a human decision — approve/reject with the approval token, not from this viewer", skeleton(1))}
+    ${section("approvals", "Approval queue", "Agent proposals awaiting a human decision — approve/reject with the approval token, not from this viewer",
+      `<div class="toolbar" role="group" aria-label="Proposal status">
+        ${[["pending", "Pending"], ["approved", "Approved"], ["rejected", "Rejected"], ["expired", "Expired"], ["all", "All"]]
+          .map(([v, l], i) => `<button type="button" class="btn btn-outline btn-sm" data-approval-status="${v}" aria-pressed="${i === 0}">${l}</button>`).join("")}
+       </div><div data-approvals-list aria-busy="true">${skeleton(1)}</div>`)}
     ${section("clients", "Clients", "Every connected business; ratings load per client; weekly snapshots stored per report", skeleton(1))}
     ${section("report", "Weekly report", "7-day summary · copy it anywhere — delivery is up to you", skeleton(2))}
     ${section("templates", "Templates & voice", "Custom reply templates, tone, language and auto-draft rules — drafts only, human approval still gates posting", skeleton(1))}
     ${section("onboarding", "Onboarding", "Connection checklist for the selected client", skeleton(1))}
-    ${section("scheduled", "Scheduled posts", "Approved at queue time, published by cron", skeleton(1))}
+    ${section("scheduled", "Posts", "Scheduled queue + published Google posts, grouped by date — read-only, writes stay approval-gated",
+      `<div class="toolbar" role="group" aria-label="Filter posts">
+        <label class="sr-only" for="post-filter">Filter posts</label>
+        <select class="input" id="post-filter">
+          <option value="all">All posts</option><option value="scheduled">Scheduled</option>
+          <option value="published">Published</option><option value="due">Due</option>
+          <option value="failed">Failed</option><option value="live">Live</option>
+        </select>
+        <label class="sr-only" for="post-topic">Topic type</label>
+        <select class="input" id="post-topic">
+          <option value="">Any topic</option><option value="STANDARD">Standard</option>
+          <option value="EVENT">Event</option><option value="OFFER">Offer</option><option value="ALERT">Alert</option>
+        </select>
+        <label class="sr-only" for="post-search">Search posts</label>
+        <input class="input" id="post-search" type="search" placeholder="Search posts…" autocomplete="off">
+        <label class="sr-only" for="post-sort">Sort posts</label>
+        <select class="input" id="post-sort">
+          <option value="operator">Sort: operator</option><option value="publish_asc">Sort: publish soonest</option>
+          <option value="publish_desc">Sort: publish latest</option><option value="newest">Sort: newest</option>
+          <option value="oldest">Sort: oldest</option>
+        </select>
+        <span class="muted small" id="posts-shown" role="status"></span></div>
+       <div data-posts-list aria-busy="true">${skeleton(2)}</div>`)}
     ${section("settings", "Settings", "Theme, density, defaults, notifications and branding — saved in this browser only until tenant accounts ship", skeleton(1))}
     ${section("health", "Health", "Worker, token expiry alerts and active approvals", skeleton(2))}
     ${section("audit", "Audit log", "Recent tool activity (redacted, newest first)", skeleton(1))}
@@ -652,7 +705,8 @@ function renderHealth(data) {
   if (data.note) { var p = h("p", "muted small", data.note); el.appendChild(p); }
 }
 function renderApprovals(data) {
-  var el = body("approvals"); clear(el); setBusy("approvals", false);
+  var el = document.querySelector("[data-approvals-list]") || body("approvals");
+  clear(el); el.setAttribute("aria-busy", "false"); setBusy("approvals", false);
   document.querySelectorAll("[data-pending-count]").forEach(function (n) {
     n.textContent = data.pending_proposals === null || data.pending_proposals === undefined
       ? "–" : String(data.pending_proposals); });
@@ -671,7 +725,7 @@ function renderApprovals(data) {
     var un = h("div", "card empty", "Proposal queue unavailable — apply migration 0006_proposals.sql, then agent proposals will appear here.");
     un.style.marginTop = "1rem"; el.appendChild(un);
   } else if (!proposals.length) {
-    var empty = h("div", "card empty", "Queue is clear — no pending proposals. Agents create them with gbp_propose_write or POST /proposals.");
+    var empty = h("div", "card empty", "No proposals with this status. Agents create them with gbp_propose_write or POST /proposals.");
     empty.style.marginTop = "1rem"; el.appendChild(empty);
   } else {
     proposals.forEach(function (p) {
@@ -734,6 +788,20 @@ function renderAudit(data) {
     var td = h("td"); td.appendChild(h("code", null, e.tool || "")); tr.appendChild(td);
     tr.appendChild(h("td", null, e.detail || "")); tbody.appendChild(tr); });
   table.appendChild(tbody); wrap.appendChild(table); el.appendChild(wrap);
+  if (data.next_cursor) { var more = h("button", "btn btn-outline", "Load more audit entries");
+    more.type = "button"; more.style.marginTop = "1rem";
+    more.addEventListener("click", async function () {
+      more.disabled = true;
+      try { var r = await api("/api/dashboard/audit?limit=50&cursor=" + encodeURIComponent(data.next_cursor));
+        r.data.entries.forEach(function (e) { var tr = h("tr");
+          tr.appendChild(h("td", null, relTime(e.created_at) || e.created_at || ""));
+          tr.appendChild(h("td", null, e.client_id || "—"));
+          var td = h("td"); td.appendChild(h("code", null, e.tool || "")); tr.appendChild(td);
+          tr.appendChild(h("td", null, e.detail || "")); tbody.appendChild(tr); });
+        data.next_cursor = r.data.next_cursor;
+        if (!data.next_cursor) more.remove(); else more.disabled = false;
+      } catch (e) { toast("Audit load failed: " + e.message, true); more.disabled = false; } });
+    el.appendChild(more); }
 }
 function needClient(id, what) { var el = body(id); clear(el); setBusy(id, false);
   el.appendChild(emptyCard(state.clients.length
@@ -1015,19 +1083,70 @@ function renderOnboarding(data) {
     p.appendChild(document.createTextNode(data.next_step)); card.appendChild(p); }
   el.appendChild(card);
 }
-function renderScheduled(data) {
-  var el = body("scheduled"); clear(el); setBusy("scheduled", false);
-  var posts = data.posts || [];
-  if (!posts.length) { el.appendChild(emptyCard("No scheduled posts for this client.")); return; }
-  posts.forEach(function (p) { var card = h("article", "card queue-item");
-    card.style.marginBottom = "1rem";
+function renderPosts(data) {
+  var el = document.querySelector("[data-posts-list]") || body("scheduled");
+  clear(el); el.setAttribute("aria-busy", "false"); setBusy("scheduled", false);
+  var posts = data.posts || [], counts = data.counts || {};
+  var shown = document.getElementById("posts-shown");
+  if (shown) shown.textContent = posts.length + " of " + (data.total_matching || 0) + " posts" +
+    (data.sample_capped ? " · scan capped" : "");
+  var grid = h("div", "grid kpis"); grid.style.marginBottom = "1rem";
+  grid.appendChild(kpi("Total", fmt(counts.total || 0), data.note || "fetched rows only"));
+  grid.appendChild(kpi("Scheduled", fmt(counts.scheduled || 0), fmt(counts.due || 0) + " due"));
+  grid.appendChild(kpi("Published", fmt(counts.published || 0), "from Google"));
+  grid.appendChild(kpi("Failed", fmt((counts.by_status || {}).failed || 0), "needs attention"));
+  el.appendChild(grid);
+  if (!posts.length) { el.appendChild(emptyCard("No posts match. Schedule one via MCP proposal + human approval.")); return; }
+  var lastDay = "";
+  posts.forEach(function (post) {
+    var when = post.publish_at || post.published_at || post.created_at || "";
+    var day = when ? when.slice(0, 10) : "No date";
+    if (day !== lastDay) { lastDay = day;
+      var dh = h("h3", null, day); dh.style.cssText = "margin:1rem 0 .5rem;font-size:.95rem"; el.appendChild(dh); }
+    var card = h("article", "card queue-item"); card.style.marginBottom = ".75rem";
     var head = h("div", "review-head");
-    head.appendChild(pill(p.status || "queued", p.status === "published" ? "green"
-      : p.status === "failed" ? "red" : "amber"));
-    head.appendChild(h("span", "muted small", "publishes " + (p.publish_at || "")));
+    head.appendChild(pill(post.status || "unknown",
+      ["live", "published"].indexOf(post.status) > -1 ? "green"
+      : post.status === "failed" || post.status === "rejected" ? "red" : "amber"));
+    if (post.topic_type) head.appendChild(pill(post.topic_type, "blue"));
+    head.appendChild(pill(post.source || "post", "outline"));
+    if (post.due) head.appendChild(pill("Due", "red"));
+    head.appendChild(h("span", "spacer"));
+    head.appendChild(h("span", "muted small", when ? relTime(when) + " · " + when.slice(0, 16).replace("T", " ") : ""));
     card.appendChild(head);
-    card.appendChild(h("p", "comment", (p.post && p.post.summary) || "(no summary)"));
-    el.appendChild(card); });
+    card.appendChild(h("p", "comment", post.summary || "(no summary)"));
+    var meta = h("div", "row");
+    if (post.call_to_action && post.call_to_action.action_type)
+      meta.appendChild(pill("CTA: " + post.call_to_action.action_type, "secondary"));
+    if (post.media_count) meta.appendChild(pill(fmt(post.media_count) + " media", "secondary"));
+    if (post.has_event) meta.appendChild(pill("Event", "secondary"));
+    if (post.has_offer) meta.appendChild(pill("Offer", "secondary"));
+    if (post.search_url) { var a = h("a", null, "View on Google"); a.href = post.search_url;
+      a.target = "_blank"; a.rel = "noopener noreferrer"; meta.appendChild(a); }
+    if (meta.childNodes.length) card.appendChild(meta);
+    if (post.result_preview) card.appendChild(h("p", "muted small", "Result: " + post.result_preview));
+    el.appendChild(card);
+  });
+  if (data.next_offset !== null && data.next_offset !== undefined) {
+    var more = h("button", "btn btn-outline", "Load more posts"); more.type = "button";
+    more.addEventListener("click", function () { loadPosts(data.next_offset); });
+    el.appendChild(more); }
+}
+async function loadPosts(offset) {
+  if (!state.clientId || !state.location) return;
+  var filter = document.getElementById("post-filter"), topic = document.getElementById("post-topic"),
+    search = document.getElementById("post-search"), sort = document.getElementById("post-sort");
+  var qs = "?account_location=" + encodeURIComponent(state.location.account_location) +
+    "&filter=" + encodeURIComponent(filter ? filter.value : "all") +
+    "&sort=" + encodeURIComponent(sort ? sort.value : "operator") +
+    "&offset=" + (offset || 0) + "&limit=50" +
+    (topic && topic.value ? "&topic_type=" + encodeURIComponent(topic.value) : "") +
+    (search && search.value.trim() ? "&q=" + encodeURIComponent(search.value.trim()) : "");
+  try { var r = await api("/api/dashboard/clients/" + encodeURIComponent(state.clientId) + "/posts" + qs);
+    renderPosts(r.data); }
+  catch (e) { var el = document.querySelector("[data-posts-list]") || body("scheduled");
+    clear(el); setBusy("scheduled", false);
+    el.appendChild(errorCard("Posts unavailable: " + e.message, function () { loadPosts(0); })); }
 }
 
 async function loadReviews(offset, append) {
@@ -1087,10 +1206,7 @@ async function loadClientData() {
       .then(function (r) { renderOnboarding(r.data); })
       .catch(function (e) { var el = body("onboarding"); clear(el); setBusy("onboarding", false);
         el.appendChild(errorCard("Onboarding unavailable: " + e.message, loadClientData)); }),
-    api(base + "/scheduled-posts")
-      .then(function (r) { renderScheduled(r.data); })
-      .catch(function (e) { var el = body("scheduled"); clear(el); setBusy("scheduled", false);
-        el.appendChild(errorCard("Scheduled posts unavailable: " + e.message, loadClientData)); }),
+    loadPosts(0),
   ];
   await Promise.allSettled(jobs);
   markUpdated(); announce("Live data loaded for " + state.clientId + ".");
@@ -1365,6 +1481,19 @@ var bulkCsv = document.getElementById("bulk-csv");
 if (bulkCsv) bulkCsv.addEventListener("click", function () { exportReviews("csv"); });
 var bulkJson = document.getElementById("bulk-json");
 if (bulkJson) bulkJson.addEventListener("click", function () { exportReviews("json"); });
+["post-filter", "post-topic", "post-sort"].forEach(function (id) {
+  var el = document.getElementById(id);
+  if (el) el.addEventListener("change", function () { loadPosts(0); }); });
+var postSearch = document.getElementById("post-search"), postTimer = null;
+if (postSearch) postSearch.addEventListener("input", function () {
+  clearTimeout(postTimer); postTimer = setTimeout(function () { loadPosts(0); }, 300); });
+document.querySelectorAll("[data-approval-status]").forEach(function (btn) {
+  btn.addEventListener("click", async function () {
+    document.querySelectorAll("[data-approval-status]").forEach(function (b) {
+      b.setAttribute("aria-pressed", String(b === btn)); });
+    try { var r = await api("/api/dashboard/approvals?status=" +
+      encodeURIComponent(btn.getAttribute("data-approval-status"))); renderApprovals(r.data); }
+    catch (e) { toast("Approvals unavailable: " + e.message, true); } }); });
 applyPrefs(); renderSettings(); renderTemplates(); updateBulkCount();
 loadGlobal();
 })();
