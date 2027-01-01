@@ -150,7 +150,7 @@ async function api(req, env, deps, url) {
       return envelope({ ok: true, service: "gbp-api", app: APP_NAME, version: VERSION,
         time: new Date().toISOString(), clients, token_alerts: alerts,
         active_approvals: approvals, pending_proposals: pendingProposals, snapshots_stale: null,
-        note: "Per-client rating/unreplied snapshots are not stored yet (P2); open a client for live numbers." });
+        note: "Open a client for live numbers; weekly report snapshots are stored per client." });
     return envelope({ version: VERSION, app: APP_NAME,
       health: { ok: true, time: new Date().toISOString() },
       clients, token_alerts: alerts, active_approvals: approvals,
@@ -351,7 +351,7 @@ export function liveAppHtml() {
     <div class="brand"><span class="logo" aria-hidden="true">OG</span>
       <span>${esc(APP_NAME)}<small>Google Business Profile, approval-gated</small></span></div>
     <nav class="nav" aria-label="Dashboard sections">${nav}</nav>
-    <div class="side-foot"><span>v${esc(VERSION)} · live, read-only (P0)</span>
+    <div class="side-foot"><span>v${esc(VERSION)} · live, read-only</span>
       <span><a href="/dashboard">Public demo</a> · <a href="/docs">API / MCP docs</a></span>
       <span>Not affiliated with Google.</span></div>
   </aside>
@@ -391,7 +391,7 @@ export function liveAppHtml() {
         <span class="muted small" id="reviews-shown" role="status"></span></div>
        <div data-reviews-list aria-busy="true">${skeleton(3)}</div>`)}
     ${section("approvals", "Approval queue", "Agent proposals awaiting a human decision — approve/reject with the approval token, not from this viewer", skeleton(1))}
-    ${section("clients", "Clients", "Every connected business; ratings load per client (no stored snapshots yet)", skeleton(1))}
+    ${section("clients", "Clients", "Every connected business; ratings load per client; weekly snapshots stored per report", skeleton(1))}
     ${section("report", "Weekly report", "7-day summary · copy it anywhere — delivery is up to you", skeleton(2))}
     ${section("onboarding", "Onboarding", "Connection checklist for the selected client", skeleton(1))}
     ${section("scheduled", "Scheduled posts", "Approved at queue time, published by cron", skeleton(1))}

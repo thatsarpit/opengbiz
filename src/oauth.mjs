@@ -47,6 +47,10 @@ export const oauthConfigured = env =>
   env.OAUTH_OPERATOR_TOKEN !== env.MCP_BEARER_TOKEN &&
   env.OAUTH_OPERATOR_TOKEN !== env.APPROVAL_BEARER_TOKEN &&
   env.OAUTH_OPERATOR_TOKEN !== env.DASHBOARD_BEARER_TOKEN &&
+  env.OAUTH_OPERATOR_TOKEN !== env.CRON_BEARER_TOKEN &&
+  env.OAUTH_OPERATOR_TOKEN !== env.PUBSUB_SECRET &&
+  env.OAUTH_OPERATOR_TOKEN !== env.GOOGLE_CLIENT_SECRET &&
+  env.OAUTH_OPERATOR_TOKEN !== env.TOKEN_ENCRYPTION_KEY &&
   canonicalIssuer(env) !== null;
 export const mcpResource = env => `${canonicalIssuer(env)}/mcp`;
 
@@ -70,6 +74,7 @@ export function redirectUriMatches(registered, presented) {
   if (!isLoopbackRedirect(registered) || !isLoopbackRedirect(presented)) return false;
   try {
     const a = new URL(registered), b = new URL(presented);
+    if (b.username || b.password || b.hash) return false;
     return a.protocol === b.protocol && a.hostname === b.hostname &&
       a.pathname === b.pathname && a.search === b.search; // any loopback port (RFC 8252)
   } catch { return false; }
@@ -127,6 +132,8 @@ async function resolveClient(env, clientId) {
   if (typeof clientId !== "string" || !clientId || clientId.length > 512) return null;
   return env.DB.prepare("SELECT * FROM gbp_oauth_clients WHERE client_id=?").bind(clientId).first();
 }
+export const clientExpired = (client, now) =>
+  !!client?.expires_at && !(Date.parse(client.expires_at) > now);
 async function auditSafe(deps, tool, detail) {
   try { await deps.audit?.(null, tool, redactSecrets(detail).slice(0, 300)); } catch {}
 }
@@ -139,6 +146,8 @@ export async function revokeGrantFamily(env, grantId, reason, now = Date.now()) 
   ]);
 }
 async function readBody(req, max = 16384) {
+  const declared = Number(req.headers.get("content-length") || 0);
+  if (declared > max) throw new OAuthError("invalid_request", "body too large", 413);
   const raw = await req.text();
   if (raw.length > max) throw new OAuthError("invalid_request", "body too large", 413);
   return raw;
@@ -195,7 +204,8 @@ ${error ? `<p class="err">${esc(error)}</p>` : ""}
 <input type="hidden" name="pending_id" value="${esc(pendingId)}">
 <input type="hidden" name="csrf" value="${esc(csrf)}">
 <p><label><input type="checkbox" checked disabled> <strong>mcp:read</strong> — Read your Google Business Profile data for every connected client: reviews, posts, media, performance, reports, proposal queue.</label></p>
-${scopes.has("mcp:propose") ? `<p><label><input type="checkbox" name="grant_propose" value="1" checked> <strong>mcp:propose</strong> — File write proposals for your approval, save reply voice, cancel queued posts, and execute writes you have approved with the approval token. This does not let it approve or publish anything by itself.</label></p>` : ""}
+${scopes.has("mcp:propose") ? `<p><label><input type="checkbox" name="grant_propose" value="1"> <strong>mcp:propose</strong> — File write proposals for your approval, save reply voice, cancel queued posts, and execute writes you have approved with the approval token. This does not let it approve or publish anything by itself.</label></p>` : ""}
+<p>Access lasts 1 hour; a rotating refresh token can renew it for up to 90 days unless revoked.</p>
 <p>It can never approve writes. Approval still needs your separate approval token, which you should never enter here or give to any agent.</p>
 <p><label>Operator token (OAUTH_OPERATOR_TOKEN) — only on ${esc(host)}<br>
 <input type="password" name="operator_token" autocomplete="off" autocapitalize="none" spellcheck="false"></label></p>
@@ -226,7 +236,7 @@ async function authorizeGet(req, env, deps, url) {
   const client = await resolveClient(env, q.get("client_id") || "");
   const redirectUri = q.get("redirect_uri") || "";
   const registered = client ? JSON.parse(client.redirect_uris_json || "[]") : [];
-  if (!client || client.disabled_at || !registered.some(r => redirectUriMatches(r, redirectUri)))
+  if (!client || client.disabled_at || clientExpired(client, deps.now()) || !registered.some(r => redirectUriMatches(r, redirectUri)))
     return errorPage("Unknown client or unregistered redirect URI. No redirect was made.");
   const state = q.get("state");
   if (state && state.length > 512) return errorPage("state too long");
@@ -325,7 +335,7 @@ async function tokenPost(req, env, deps) {
   const form = new URLSearchParams(await readBody(req));
   const grantType = form.get("grant_type"), clientId = form.get("client_id") || "";
   const client = await resolveClient(env, clientId);
-  if (!client || client.disabled_at) return oauthErr("invalid_client", "unknown or disabled client", 400, CORS);
+  if (!client || client.disabled_at || clientExpired(client, deps.now())) return oauthErr("invalid_client", "unknown or disabled client", 400, CORS);
   const resource = form.get("resource");
   if (resource && resource !== mcpResource(env)) return oauthErr("invalid_target", "resource must be this MCP server", 400, CORS);
   const invalidGrant = () => { deps.limiters?.authFail?.record(deps.clientIp(req));
@@ -375,7 +385,7 @@ async function tokenPost(req, env, deps) {
     let scope = row.scope;
     if (form.get("scope")) {
       const p = parseScopeParam(form.get("scope"));
-      const ceiling = parseScopeParam(row.grant_scope).scopes;
+      const ceiling = parseScopeParam(row.scope).scopes; // sticky narrowing
       if (!p || ![...p.scopes].every(s => ceiling.has(s)) || !p.scopes.has("mcp:read"))
         return oauthErr("invalid_scope", "refresh scope may only narrow and must keep mcp:read", 400, CORS);
       scope = formatScopes(p.scopes);

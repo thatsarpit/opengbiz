@@ -7,7 +7,8 @@
 export const CRON_PATH = "/internal/cron/run-scheduled";
 export const CRON_MIN_TOKEN_LEN = 32;
 const OTHER_TOKEN_NAMES = ["MCP_BEARER_TOKEN", "APPROVAL_BEARER_TOKEN",
-  "DASHBOARD_BEARER_TOKEN", "OAUTH_OPERATOR_TOKEN", "PUBSUB_SECRET"];
+  "DASHBOARD_BEARER_TOKEN", "OAUTH_OPERATOR_TOKEN", "PUBSUB_SECRET",
+  "GOOGLE_CLIENT_SECRET", "TOKEN_ENCRYPTION_KEY"];
 export function cronTokenConfigured(env) {
   const t = env?.CRON_BEARER_TOKEN;
   if (!t || String(t).length < CRON_MIN_TOKEN_LEN) return false;

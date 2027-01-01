@@ -12,7 +12,7 @@ table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid rgb(127 
 .muted{opacity:.72}.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 :focus-visible{outline:2px solid currentColor;outline-offset:2px}</style></head>
 <body><a href="#main">Skip to content</a><header><h1>${esc(APP_NAME)}</h1><p class="muted">${esc(APP_TAGLINE)} v${esc(VERSION)}</p></header><main id="main">${body}</main>
-<footer><p class="muted">Not affiliated with Google. Real client data is only available via bearer-authenticated MCP tools.</p></footer></body></html>`;
+<footer><p class="muted">Not affiliated with Google. Real client data is only available through the authenticated dashboard and MCP tools.</p></footer></body></html>`;
 
 export function docsHtml(tools) {
   return shell("API docs", `<h2>API / MCP docs</h2>

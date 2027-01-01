@@ -6,6 +6,25 @@ semantic versioning. A code release is not a deployment: upgrading a live
 Worker additionally requires the pre-deploy gate in `DEPLOY.md` (migrations
 first, secrets as Secret bindings, distinct approval token).
 
+## [2.13.1] — 2027-01-01
+
+### Security
+- OAuth operator token must now differ from cron/Pub/Sub/Google/encryption
+  secrets too (lane reuse fails OAuth closed); expired DCR clients can no
+  longer consent or exchange; refresh-token scope narrowing is sticky;
+  loopback redirects with userinfo/fragment rejected; OAuth body size
+  checked from Content-Length before reading.
+- Cron token distinctness also checked against Google/encryption secrets.
+- Consent page discloses refresh lifetime; `mcp:propose` no longer
+  pre-checked.
+
+### Fixed
+- Landing approval copy matches the read-only dashboard + approval-token
+  model; OG/Twitter/theme meta; demo labelled as sample data.
+- README endpoint table covers landing, OAuth, scoped-token and cron
+  routes; token-lane count corrected. Dashboard inputs use 16px text
+  (no iOS focus zoom); stale demo/snapshot copy removed.
+
 ## [2.13.0] — 2027-01-01
 
 ### Added

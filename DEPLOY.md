@@ -3,7 +3,7 @@
 Operator runbook for deploying or upgrading the Worker. Names and placeholders
 only — never paste a real secret value into this file, git, or chat.
 
-Current code: **v2.13.0** (see `CHANGELOG.md`); `/health` reports `2.13.0`
+Current code: **v2.13.1** (see `CHANGELOG.md`); `/health` reports `2.13.1`
 once deployed. A code release is not a deployment — follow the gate below.
 
 > **Pre-deploy gate — all four, every upgrade:**

@@ -38,7 +38,7 @@ further down. No tool can skip them for you.
 ```sh
 git clone https://github.com/thatsarpit/opengbiz.git
 cd opengbiz
-npm test            # 221 tests, zero dependencies, no network/secrets
+npm test            # 226 tests, zero dependencies, no network/secrets
 ```
 
 Then open [`dashboard-preview.html`](dashboard-preview.html) in any browser —
@@ -59,7 +59,7 @@ it on first use. Then open:
 
 | URL | What you get |
 |---|---|
-| `http://localhost:8787/health` | `{"ok":true,"service":"gbp-api","app":"OpenGBiz","version":"2.13.0",...}` |
+| `http://localhost:8787/health` | `{"ok":true,"service":"gbp-api","app":"OpenGBiz","version":"2.13.1",...}` |
 | `http://localhost:8787/demo` | Sample weekly report JSON (fictional café) |
 | `http://localhost:8787/dashboard` | Dashboard UI on sample data |
 | `http://localhost:8787/docs` | Built-in tool/endpoint docs page |
@@ -242,7 +242,7 @@ agency clients should fit — that is an estimate, not a load test.
 
 ### Security model in one paragraph
 
-Three separate bearer tokens: the agent-held `MCP_BEARER_TOKEN` can read, draft
+Separate bearer tokens per lane (MCP, approval, dashboard, plus optional OAuth-operator, cron and Pub/Sub secrets, and per-client scoped tokens): the agent-held `MCP_BEARER_TOKEN` can read, draft
 and execute *approved* writes; the human-held `APPROVAL_BEARER_TOKEN` mints
 approvals and client connect links. They must differ (16+ chars each) or
 approvals fail closed with 503. Refresh tokens are stored AES-256-GCM
@@ -258,7 +258,11 @@ Details and operator rules: [SECURITY.md](SECURITY.md).
 
 | Endpoint | Auth | Purpose |
 |---|---|---|
-| `GET /health`, `/demo`, `/dashboard`, `/docs`, `/openapi.json`, `/gbp`, `/gbp/privacy` | public | Health, demo data/UI, docs, landing + privacy pages |
+| `GET /`, `/health`, `/demo`, `/dashboard`, `/docs`, `/openapi.json`, `/gbp`, `/gbp/privacy` | public | Landing, health, demo data/UI, docs, Google-verification + privacy pages |
+| `GET /login`, `/launches` | public | Redirect to `/app` |
+| `GET /.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, `POST /oauth/register`, `GET/POST /oauth/authorize`, `POST /oauth/token`, `POST /oauth/revoke` | OAuth (off unless `OAUTH_OPERATOR_TOKEN` set) | OAuth 2.1 AS for MCP clients (docs/oauth.md) |
+| `POST /scoped-tokens`, `POST /scoped-tokens/{id}/revoke` | approval bearer | Issue/revoke per-client scoped MCP tokens |
+| `POST /internal/cron/run-scheduled` | cron bearer | External scheduler trigger (docs/cron-scheduler.md) |
 | `GET /app`, `/api/dashboard/*` | dashboard session cookie | Live read-only dashboard (real data) |
 | `GET /connect`, `GET /oauth/callback` | signed link | Client OAuth connection flow |
 | `POST /mcp` | MCP bearer | JSON-RPC MCP (`initialize`, `tools/list`, `tools/call`) |
@@ -318,6 +322,7 @@ set your secrets. The manual path below is short and is the tested shape.
    npx wrangler secret put DASHBOARD_BEARER_TOKEN  # DIFFERENT again; enables /app
    npx wrangler secret put TOKEN_ENCRYPTION_KEY    # openssl rand -base64 32
    npx wrangler secret put PUBSUB_SECRET           # optional; /pubsub secret mode
+   npx wrangler secret put OAUTH_OPERATOR_TOKEN    # optional, 32+ chars, distinct; enables OAuth AS
    npx wrangler secret put CRON_BEARER_TOKEN       # optional, 32+ chars, distinct;
    # enables POST /internal/cron/run-scheduled for external schedulers
    # (accounts with no free Cloudflare cron slot; docs/cron-scheduler.md)
@@ -327,7 +332,7 @@ set your secrets. The manual path below is short and is the tested shape.
 4. **Deploy and verify.**
    ```sh
    npx wrangler deploy
-   curl -s https://<your-worker>/health   # expect {"ok":true,...,"version":"2.13.0"}
+   curl -s https://<your-worker>/health   # expect {"ok":true,...,"version":"2.13.1"}
    ```
    Then open `/demo` and `/dashboard` on your Worker URL, and register
    `https://<your-worker>/mcp` with the bearer header in your MCP client.
@@ -403,7 +408,7 @@ than trusting a table here.
 
 ## Known limits
 
-Current as of v2.13.0 (2027-01-01). Verified locally with the test suite and
+Current as of v2.13.1 (2027-01-01). Verified locally with the test suite and
 direct demo endpoint/tool exercise; not yet verified against a live public
 deployment.
 
@@ -462,7 +467,7 @@ deployment.
 - [ ] Q&A via Google's Q&A API once enabled/quota-approved (see Known limits)
 - [x] MCP Streamable-HTTP conformance (`ping`/`notifications`, v2.11.0)
 - [ ] Verified third-party client matrix + GET/SSE stream
-- [x] External cron trigger for accounts with no free cron slot (v2.13.0)
+- [x] External cron trigger for accounts with no free cron slot (v2.13.1)
 
 Not planned: fake/gated reviews, email/WhatsApp report sending in core,
 per-location pricing in core.

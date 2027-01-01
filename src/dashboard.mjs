@@ -117,7 +117,7 @@ background:var(--primary);color:var(--on-primary);transition:opacity .15s}
 .btn-sm{padding:.3rem .65rem;font-size:.82rem}.btn[disabled]{opacity:.45;cursor:not-allowed}
 .toolbar{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin-bottom:1rem}
 .toolbar .btn[aria-pressed="true"]{background:var(--primary);color:var(--on-primary);border-color:transparent}
-.input{font:inherit;font-size:.9rem;padding:.45rem .75rem;border:1px solid var(--border);border-radius:.5rem;
+.input{font:inherit;font-size:16px;padding:.45rem .75rem;border:1px solid var(--border);border-radius:.5rem;
 background:var(--surface);color:var(--text);min-width:min(16rem,100%)}
 .input::placeholder{color:var(--muted)}
 .review{display:grid;gap:.625rem}.review+.review{margin-top:1rem}
@@ -128,7 +128,7 @@ display:grid;place-items:center;font-size:.8rem;font-weight:650;flex:none}
 .comment{margin:0}.reply{border-left:3px solid var(--border);padding:.25rem 0 .25rem .75rem;color:var(--muted);font-size:.92rem}
 .draft{border:1px dashed var(--border);border-radius:.5rem;padding:.75rem;background:var(--bg)}
 .draft label{font-size:.8rem;font-weight:600;color:var(--muted);display:block;margin-bottom:.4rem}
-textarea{width:100%;font:inherit;font-size:.92rem;border:1px solid var(--border);border-radius:.5rem;
+textarea{width:100%;font:inherit;font-size:16px;border:1px solid var(--border);border-radius:.5rem;
 background:var(--surface);color:var(--text);padding:.55rem .7rem;resize:vertical;min-height:3.4rem}
 .row{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}.muted{color:var(--muted)}.small{font-size:.85rem}
 .queue-item{display:grid;gap:.5rem}.queue-item+.queue-item{margin-top:1rem}
@@ -506,7 +506,7 @@ export function dashboardHtml({ report = {}, audit = {}, drafts = {}, reviews = 
   </div>
   ${mode === "demo" ? `<div class="banner" role="note"><strong>Sample data</strong>
     <span>This public page shows a fictional café. No Google account, no secrets, nothing posts.
-    Real client data is only available through bearer-authenticated MCP tools.</span></div>` : ""}
+    This demo uses fictional sample data. Real client data lives in the authenticated dashboard and MCP tools.</span></div>` : ""}
   <p class="sr-only" id="live" role="status" aria-live="polite"></p>
   ${overviewSection({ report, audit, reviews: safeReviews })}
   ${reviewsSection({ reviews: safeReviews, drafts: safeDrafts })}
