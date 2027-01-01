@@ -6,10 +6,11 @@
 //   approval tokens; enforced, fail-closed 503). It is exchanged once for an
 //   HMAC-signed HttpOnly session cookie (8h, scope "viewer"); the token never
 //   touches JS storage and neither MCP nor approval token is accepted here.
-// - Read-only: no dashboard write endpoints in P0. Approvals stay on the
-//   existing human-held POST /approvals flow; there is no proposal store yet,
-//   so the approvals view reports the real active-approval count + recent
-//   approval_created audit rows and says exactly that — never a fake queue.
+// - Read-only viewer: no dashboard write endpoints. The approvals view shows
+//   the real proposal queue (migration 0006) + active-approval count, but
+//   deciding a proposal still requires the human-held approval token via
+//   POST /proposals/{id}/approve|reject — the viewer session cannot approve,
+//   so a stolen dashboard session cannot publish anything.
 // - No mock data, no google_email, no tokens, no raw Google payloads in any
 //   response. Empty database -> designed empty states, not sample numbers.
 // - Mutations (login/logout only) require x-opengbiz-csrf: 1 + same Origin;
@@ -19,7 +20,9 @@
 import { APP_NAME, APP_TAGLINE, VERSION } from "./config.mjs";
 import { DASHBOARD_CSS, esc } from "./dashboard.mjs";
 import { summarizeReviews, compactReview } from "./gbp.mjs";
-import { bulkDrafts } from "./templates.mjs";
+import { bulkDrafts, TEMPLATE_CATALOG } from "./templates.mjs";
+import { listProposals } from "./proposals.mjs";
+import { filterReviews, ratingTrend, REVIEW_FILTERS, REVIEW_SORTS } from "./insights.mjs";
 import { tokenAlerts } from "./onboarding.mjs";
 import { secretConfigured, timingSafeEqualStr, redactSecrets, isClientId,
   isAccountLocation, isLocationName, createRateLimiter, signState, verifyState,
@@ -129,24 +132,37 @@ async function api(req, env, deps, url) {
     const alerts = tokenAlerts(rows.filter(r => !r.revoked)
       .map(r => ({ id: r.id, label: r.label, ...deps.tokenStatus(env, r) })));
     const approvals = await activeApprovals(env).catch(() => null);
+    const pendingRows = await listProposals(env, { status: "pending", limit: 200 }).catch(() => null);
+    const pendingProposals = pendingRows === null ? null : pendingRows.length;
     if (path.endsWith("/health"))
       return envelope({ ok: true, service: "gbp-api", app: APP_NAME, version: VERSION,
         time: new Date().toISOString(), clients, token_alerts: alerts,
-        active_approvals: approvals, snapshots_stale: null,
+        active_approvals: approvals, pending_proposals: pendingProposals, snapshots_stale: null,
         note: "Per-client rating/unreplied snapshots are not stored yet (P2); open a client for live numbers." });
     return envelope({ version: VERSION, app: APP_NAME,
       health: { ok: true, time: new Date().toISOString() },
-      clients, token_alerts: alerts, active_approvals: approvals });
+      clients, token_alerts: alerts, active_approvals: approvals,
+      pending_proposals: pendingProposals });
   }
   if (path === "/api/dashboard/approvals") {
-    const [count, recent] = await Promise.all([
+    const status = url.searchParams.get("status") || "pending";
+    if (!["pending", "approved", "rejected", "expired", "all"].includes(status))
+      return apiError("invalid_argument", "status must be pending|approved|rejected|expired|all", 400);
+    const [count, recent, proposals, pendingRows] = await Promise.all([
       activeApprovals(env).catch(() => null),
-      auditPage(env, { tool: "approval_created", limit: 20 }).catch(() => ({ entries: [] }))]);
+      auditPage(env, { tool: "approval_created", limit: 20 }).catch(() => ({ entries: [] })),
+      listProposals(env, { status: status === "all" ? null : status, limit: 100 }).catch(() => null),
+      listProposals(env, { status: "pending", limit: 200 }).catch(() => null)]);
     return envelope({ read_only: true, active_approvals: count,
+      proposals_available: proposals !== null,
+      pending_proposals: pendingRows === null ? null : pendingRows.length,
+      proposals: proposals || [], status_filter: status,
       recent_approval_events: recent.entries,
-      note: "Approvals are exact-payload hashes (single-use, 15-minute expiry) created with the " +
-        "human-held approval token via POST /approvals. There is no proposal store yet, so pending " +
-        "payloads cannot be listed, edited or approved here — this view never invents a queue." });
+      note: proposals === null
+        ? "Proposal queue unavailable: apply migrations/0006_proposals.sql. Active approvals below are real; no queue is invented."
+        : "Proposals are agent-drafted exact payloads awaiting a human decision. This viewer cannot " +
+          "approve: decide with the human-held approval token via POST /proposals/{id}/approve|reject. " +
+          "Approval mints a hash-bound, single-use, 15-minute approval for the identical payload." });
   }
   if (path === "/api/dashboard/audit") {
     const clientId = url.searchParams.get("client_id") || null;
@@ -216,8 +232,18 @@ async function api(req, env, deps, url) {
       if (!isAccountLocation(al))
         return apiError("invalid_argument", "account_location must be accounts/{id}/locations/{id}", 400);
       const filter = url.searchParams.get("filter") || "all";
-      if (!["all", "unreplied", "low", "replied"].includes(filter))
-        return apiError("invalid_argument", "filter must be all|unreplied|low|replied", 400);
+      if (!REVIEW_FILTERS.includes(filter))
+        return apiError("invalid_argument", `filter must be ${REVIEW_FILTERS.join("|")}`, 400);
+      const sort = url.searchParams.get("sort") || "priority";
+      if (!REVIEW_SORTS.includes(sort))
+        return apiError("invalid_argument", `sort must be ${REVIEW_SORTS.join("|")}`, 400);
+      const starParam = name => { const v = url.searchParams.get(name);
+        if (v === null) return null;
+        const n = Number(v);
+        return Number.isFinite(n) && n >= 1 && n <= 5 ? Math.trunc(n) : undefined; };
+      const minStars = starParam("min_stars"), maxStars = starParam("max_stars");
+      if (minStars === undefined || maxStars === undefined)
+        return apiError("invalid_argument", "min_stars/max_stars must be 1-5", 400);
       const q = (url.searchParams.get("q") || "").trim().toLowerCase().slice(0, 120);
       const offset = clampInt(url.searchParams.get("offset"), 0, 0, 100000);
       const limit = clampInt(url.searchParams.get("limit"), 20, 1, 50);
@@ -225,20 +251,19 @@ async function api(req, env, deps, url) {
         const c = await deps.clientFor(env, id);
         const all = await c.listReviews(al);
         const summary = summarizeReviews(all);
-        let rows = all.map(compactReview);
-        if (filter === "unreplied") rows = rows.filter(r => !r.replied);
-        else if (filter === "replied") rows = rows.filter(r => r.replied);
-        else if (filter === "low") rows = rows.filter(r => !r.replied && (r.stars ?? 9) <= 3);
-        if (q) rows = rows.filter(r =>
-          `${r.reviewer || ""} ${r.comment || ""}`.toLowerCase().includes(q));
-        rows.sort((a, b) => (a.replied - b.replied) || ((a.stars ?? 9) - (b.stars ?? 9)) ||
-          String(b.created_at || "").localeCompare(String(a.created_at || "")));
+        const compact = all.map(compactReview);
+        const rows = filterReviews(compact, { filter, q, sort, minStars, maxStars });
         const voice = await deps.savedVoice(env, id);
         const drafts = bulkDrafts(all, voice, { limit: 50 });
         const draftById = new Map(drafts.drafts.map(d => [d.review_id, d]));
         const page = rows.slice(offset, offset + limit)
           .map(r => ({ ...r, draft: draftById.get(r.review_id) || null }));
         return envelope({ summary, total_matching: rows.length, offset, limit,
+          filter, sort, unreplied_count: summary.unreplied,
+          low_star_unreplied: summary.lowStarUnreplied,
+          trend: ratingTrend(compact, { sampleCapped: !!all.truncated }),
+          templates: { catalog: TEMPLATE_CATALOG, voice,
+            note: "Read-only: reply templates + saved client voice. Drafts still need exact-text human approval." },
           next_offset: offset + limit < rows.length ? offset + limit : null,
           truncated: !!all.truncated, reviews: page,
           drafts: { count: drafts.count, total_unreplied: drafts.total_unreplied } },
@@ -317,6 +342,7 @@ export function liveAppHtml() {
   <main id="main">
     <div class="topbar"><h1>Dashboard</h1><span class="badge badge-green">Live</span>
       <span class="badge badge-outline">Read-only</span><span class="spacer"></span>
+      <button type="button" class="btn btn-outline btn-sm" id="palette-btn" aria-haspopup="dialog">Search <kbd>Ctrl K</kbd></button>
       <button type="button" class="btn btn-outline btn-sm" id="refresh-btn">Refresh</button>
       <button type="button" class="btn btn-outline btn-sm" id="theme-toggle" aria-pressed="false">Dark mode</button>
       <button type="button" class="btn btn-ghost btn-sm" id="logout-btn">Sign out</button>
@@ -338,9 +364,17 @@ export function liveAppHtml() {
           .map(([v, l], i) => `<button type="button" class="btn btn-outline btn-sm" data-filter="${v}" aria-pressed="${i === 0}">${l}</button>`).join("")}
         <label class="sr-only" for="review-search">Search reviews</label>
         <input class="input" id="review-search" type="search" placeholder="Search reviewer or text…" autocomplete="off">
+        <label class="sr-only" for="review-sort">Sort reviews</label>
+        <select class="input" id="review-sort">
+          <option value="priority">Sort: low-star unreplied first</option>
+          <option value="newest">Sort: newest</option>
+          <option value="oldest">Sort: oldest</option>
+          <option value="stars_desc">Sort: highest stars</option>
+          <option value="stars_asc">Sort: lowest stars</option>
+        </select>
         <span class="muted small" id="reviews-shown" role="status"></span></div>
        <div data-reviews-list aria-busy="true">${skeleton(3)}</div>`)}
-    ${section("approvals", "Approval queue", "Exact-payload, single-use, 15-minute approvals — managed outside this read-only view", skeleton(1))}
+    ${section("approvals", "Approval queue", "Agent proposals awaiting a human decision — approve/reject with the approval token, not from this viewer", skeleton(1))}
     ${section("clients", "Clients", "Every connected business; ratings load per client (no stored snapshots yet)", skeleton(1))}
     ${section("report", "Weekly report", "7-day summary · copy it anywhere — delivery is up to you", skeleton(2))}
     ${section("onboarding", "Onboarding", "Connection checklist for the selected client", skeleton(1))}
@@ -349,7 +383,16 @@ export function liveAppHtml() {
     ${section("audit", "Audit log", "Recent tool activity (redacted, newest first)", skeleton(1))}
     <footer>${esc(APP_NAME)} — ${esc(APP_TAGLINE)} Every reply, post and profile edit is approved
     by a person before it goes live. Not affiliated with Google.</footer>
-  </main></div>`);
+  </main></div>
+  <div class="palette-backdrop" id="palette" hidden>
+    <div class="palette" role="dialog" aria-modal="true" aria-label="Search dashboard">
+      <label class="sr-only" for="palette-input">Search sections and clients</label>
+      <input id="palette-input" type="search" placeholder="Go to section or client…" autocomplete="off"
+        role="combobox" aria-expanded="true" aria-controls="palette-list" aria-activedescendant="">
+      <ul id="palette-list" role="listbox" aria-label="Results"></ul>
+    </div>
+  </div>
+  <div class="toasts" id="toasts" aria-live="polite"></div>`);
 }
 
 export const APP_JS = `// OpenGBiz live dashboard client. Same-origin fetch only; session is an
@@ -377,6 +420,14 @@ function h(tag, cls, text) { var el = document.createElement(tag);
 function clear(el) { while (el && el.firstChild) el.removeChild(el.firstChild); }
 var live = document.getElementById("live");
 function announce(msg) { if (live) live.textContent = msg; }
+function toast(msg, isError) {
+  var box = document.getElementById("toasts"); if (!box) { announce(msg); return; }
+  var el = h("div", "toast" + (isError ? " toast-error" : ""), msg);
+  el.setAttribute("role", isError ? "alert" : "status");
+  box.appendChild(el);
+  setTimeout(function () { el.remove(); }, 4200);
+  announce(msg);
+}
 function fmt(n) { return Number(n || 0).toLocaleString("en-IN"); }
 function relTime(iso) { var t = Date.parse(iso || ""); if (!isFinite(t)) return "";
   var d = Math.floor((Date.now() - t) / 864e5);
@@ -436,7 +487,7 @@ if (loginForm) {
 
 // --- Live app ---------------------------------------------------------------
 var state = { clients: [], clientId: "", locations: [], location: null,
-  filter: "all", q: "", loadedAt: 0, overview: null };
+  filter: "all", q: "", sort: "priority", loadedAt: 0, overview: null };
 var body = function (id) { return document.querySelector('[data-body="' + id + '"]'); };
 function setBusy(id, busy) { var el = body(id); if (el) el.setAttribute("aria-busy", String(busy)); }
 function markUpdated() { state.loadedAt = Date.now();
@@ -465,8 +516,25 @@ function renderClients(data) {
   var table = h("table"), cap = h("caption", "sr-only", "Connected clients and their status");
   table.appendChild(cap);
   var thead = h("thead"), htr = h("tr");
-  ["Business", "Status", "Token", "Rating / unreplied"].forEach(function (t) {
-    var th = h("th", null, t); th.scope = "col"; htr.appendChild(th); });
+  ["Business", "Status", "Token", "Rating / unreplied"].forEach(function (t, colIdx) {
+    var th = h("th"); th.scope = "col";
+    if (colIdx < 2) {
+      var btn = h("button", "sort", t + " ↕"); btn.type = "button";
+      btn.setAttribute("aria-label", "Sort clients by " + t);
+      btn.addEventListener("click", function () {
+        var dir = th.getAttribute("aria-sort") === "ascending" ? -1 : 1;
+        htr.querySelectorAll("th").forEach(function (x) { x.removeAttribute("aria-sort"); });
+        th.setAttribute("aria-sort", dir === 1 ? "ascending" : "descending");
+        var rows = Array.prototype.slice.call(tbody.querySelectorAll("tr"));
+        rows.sort(function (a, b) {
+          return dir * a.children[colIdx].textContent.trim()
+            .localeCompare(b.children[colIdx].textContent.trim()); });
+        rows.forEach(function (r) { tbody.appendChild(r); });
+        announce("Clients sorted by " + t + ".");
+      });
+      th.appendChild(btn);
+    } else th.textContent = t;
+    htr.appendChild(th); });
   thead.appendChild(htr); table.appendChild(thead);
   var tbody = h("tbody");
   data.clients.forEach(function (c) {
@@ -510,24 +578,68 @@ function renderHealth(data) {
 function renderApprovals(data) {
   var el = body("approvals"); clear(el); setBusy("approvals", false);
   document.querySelectorAll("[data-pending-count]").forEach(function (n) {
-    n.textContent = data.active_approvals === null ? "–" : String(data.active_approvals); });
+    n.textContent = data.pending_proposals === null || data.pending_proposals === undefined
+      ? "–" : String(data.pending_proposals); });
   var banner = h("div", "banner");
-  banner.appendChild(h("strong", null, "Read-only"));
+  banner.appendChild(h("strong", null, "Read-only viewer"));
   banner.appendChild(h("span", null, data.note)); el.appendChild(banner);
   var grid = h("div", "grid kpis");
+  grid.appendChild(kpi("Pending proposals",
+    data.pending_proposals === null || data.pending_proposals === undefined
+      ? "Unavailable" : fmt(data.pending_proposals), "awaiting a human decision"));
   grid.appendChild(kpi("Active approvals", data.active_approvals === null ? "Unavailable" : fmt(data.active_approvals),
-    "minted, unused, unexpired"));
+    "minted, unused, unexpired (15-min)"));
   el.appendChild(grid);
-  var card = h("div", "card"); card.style.marginTop = "1rem";
+  var proposals = data.proposals || [];
+  if (!data.proposals_available) {
+    var un = h("div", "card empty", "Proposal queue unavailable — apply migration 0006_proposals.sql, then agent proposals will appear here.");
+    un.style.marginTop = "1rem"; el.appendChild(un);
+  } else if (!proposals.length) {
+    var empty = h("div", "card empty", "Queue is clear — no pending proposals. Agents create them with gbp_propose_write or POST /proposals.");
+    empty.style.marginTop = "1rem"; el.appendChild(empty);
+  } else {
+    proposals.forEach(function (p) {
+      var card = h("article", "card queue-item"); card.style.marginTop = "1rem";
+      var head = h("div", "review-head");
+      head.appendChild(pill(p.status, p.status === "pending" ? "amber"
+        : p.status === "approved" ? "green" : p.status === "rejected" ? "red" : "secondary"));
+      head.appendChild(h("code", null, p.tool));
+      head.appendChild(h("strong", null, p.client_id));
+      head.appendChild(h("span", "spacer"));
+      head.appendChild(h("span", "muted small",
+        "proposed " + (relTime(p.created_at) || p.created_at || "") +
+        (p.status === "pending" ? " · expires " + (p.expires_at || "") : "")));
+      card.appendChild(head);
+      card.appendChild(h("p", "comment", p.preview || "(no preview)"));
+      var details = h("details", "payload");
+      details.appendChild(h("summary", null, "Exact payload (what approval would authorise)"));
+      details.appendChild(h("pre", null, JSON.stringify(p.payload, null, 2)));
+      card.appendChild(details);
+      if (p.status === "pending") {
+        var row = h("div", "row");
+        var copyBtn = h("button", "btn btn-outline btn-sm", "Copy approve command");
+        copyBtn.type = "button";
+        copyBtn.addEventListener("click", function () {
+          copyText("POST " + window.location.origin + "/proposals/" + p.id +
+            "/approve with the human-held approval token in the Authorization header", copyBtn); });
+        row.appendChild(copyBtn);
+        row.appendChild(h("span", "muted small",
+          "Decide with the human-held approval token — this viewer cannot approve."));
+        card.appendChild(row);
+      }
+      el.appendChild(card);
+    });
+  }
+  var card2 = h("div", "card"); card2.style.marginTop = "1rem";
   var title = h("h3", null, "Recent approval events"); title.style.cssText = "margin-top:0;font-size:.95rem";
-  card.appendChild(title);
+  card2.appendChild(title);
   if (!data.recent_approval_events.length)
-    card.appendChild(h("p", "muted small", "No approvals created yet. Queue is clear."));
+    card2.appendChild(h("p", "muted small", "No approvals created yet."));
   else { var ul = h("ul", "checks");
     data.recent_approval_events.forEach(function (e) {
       ul.appendChild(h("li", null, (e.client_id || "—") + " · " + e.detail + " · " + relTime(e.created_at))); });
-    card.appendChild(ul); }
-  el.appendChild(card);
+    card2.appendChild(ul); }
+  el.appendChild(card2);
 }
 function renderAudit(data) {
   var el = body("audit"); clear(el); setBusy("audit", false);
@@ -598,6 +710,25 @@ function renderOverview(res) {
     ok.appendChild(h("p", "muted small", "No profile gaps found. Profile looks complete."));
     el.appendChild(ok);
   }
+  if (audit && audit.completeness) {
+    var comp = audit.completeness;
+    var cCard = h("div", "card"); cCard.style.marginTop = "1rem";
+    var cTitle = h("h3", null, "Profile completeness " +
+      (comp.score === null ? "(not enough fetched data)" : comp.score + "/100") +
+      " · " + comp.coverage + "% of fields judged");
+    cTitle.style.cssText = "margin-top:0;font-size:.95rem"; cCard.appendChild(cTitle);
+    var cUl = h("ul", "checks");
+    comp.fields.forEach(function (f) { var li = h("li");
+      li.appendChild(pill(f.state, f.state === "present" ? "green"
+        : f.state === "missing" ? "red" : "secondary"));
+      li.appendChild(document.createTextNode(" " + f.label +
+        (f.detail ? " — " + f.detail : "") +
+        (f.state === "unknown" ? " (not fetched, excluded from score)" : "")));
+      cUl.appendChild(li); });
+    cCard.appendChild(cUl);
+    cCard.appendChild(h("p", "muted small", comp.note));
+    el.appendChild(cCard);
+  }
   renderReport(res);
 }
 function renderReport(res) {
@@ -646,10 +777,56 @@ function renderReport(res) {
 }
 function copyText(text, btn) {
   function done() { var old = btn.textContent; btn.textContent = "Copied";
-    announce("Copied to clipboard."); setTimeout(function () { btn.textContent = old; }, 1600); }
+    toast("Copied to clipboard."); setTimeout(function () { btn.textContent = old; }, 1600); }
   if (navigator.clipboard && navigator.clipboard.writeText)
     navigator.clipboard.writeText(text).then(done, function () { announce("Copy failed; select the text manually."); });
   else announce("Copy not available in this browser; select the text manually.");
+}
+function sparkline(buckets) {
+  var pts = buckets.map(function (b, i) { return { x: i, y: b.average_rating }; })
+    .filter(function (p) { return p.y !== null && p.y !== undefined; });
+  var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("class", "spark"); svg.setAttribute("viewBox", "0 0 100 36");
+  svg.setAttribute("preserveAspectRatio", "none"); svg.setAttribute("role", "img");
+  var label = pts.length
+    ? "Rating trend: " + buckets.map(function (b) {
+        return b.count + " reviews" + (b.average_rating ? ", avg " + b.average_rating : ""); }).join("; ")
+    : "Rating trend: no reviews in window";
+  svg.setAttribute("aria-label", label);
+  if (pts.length) {
+    var maxX = Math.max(1, buckets.length - 1);
+    var coords = pts.map(function (p) {
+      return (p.x / maxX * 96 + 2).toFixed(1) + "," + (34 - (p.y / 5) * 30).toFixed(1); });
+    if (pts.length > 1) {
+      var line = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
+      line.setAttribute("points", coords.join(" ")); svg.appendChild(line);
+    }
+    coords.forEach(function (c) {
+      var xy = c.split(",");
+      var dot = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+      dot.setAttribute("cx", xy[0]); dot.setAttribute("cy", xy[1]); dot.setAttribute("r", "1.8");
+      svg.appendChild(dot);
+    });
+  }
+  return svg;
+}
+function trendCard(data) {
+  var card = h("div", "card"); card.style.marginBottom = "1rem";
+  var head = h("div", "row"); head.style.justifyContent = "space-between";
+  var t = h("h3", null, "Rating trend (" + data.trend.bucket_days + "-day buckets)");
+  t.style.cssText = "margin:0;font-size:.95rem"; head.appendChild(t);
+  head.appendChild(pill(fmt(data.unreplied_count) + " unreplied",
+    data.unreplied_count ? "amber" : "green"));
+  if (data.low_star_unreplied) head.appendChild(pill(fmt(data.low_star_unreplied) + " low-star", "red"));
+  card.appendChild(head);
+  card.appendChild(sparkline(data.trend.buckets));
+  var meta = h("div", "trend-meta");
+  meta.appendChild(h("span", null, data.trend.note));
+  if (data.templates && data.templates.voice)
+    meta.appendChild(h("span", null, "Reply voice: " + data.templates.voice.tone + " · " +
+      data.templates.voice.language + " (templates read-only)"));
+  card.appendChild(meta);
+  return card;
 }
 function renderReviews(res) {
   var list = document.querySelector("[data-reviews-list]");
@@ -658,6 +835,7 @@ function renderReviews(res) {
   var shown = document.getElementById("reviews-shown");
   if (shown) shown.textContent = data.reviews.length + " of " + data.total_matching + " matching reviews" +
     (data.truncated ? " · scan capped" : "");
+  if (data.trend && data.trend.buckets) list.appendChild(trendCard(data));
   if (!data.reviews.length) { list.appendChild(emptyCard(state.q || state.filter !== "all"
     ? "No reviews match this filter." : "No reviews yet for this location.")); return; }
   data.reviews.forEach(function (r) {
@@ -749,7 +927,7 @@ async function loadReviews(offset, append) {
   if (!append) { list.setAttribute("aria-busy", "true"); }
   try {
     var qs = "?account_location=" + encodeURIComponent(state.location.account_location) +
-      "&filter=" + state.filter + "&offset=" + (offset || 0) + "&limit=20" +
+      "&filter=" + state.filter + "&sort=" + state.sort + "&offset=" + (offset || 0) + "&limit=20" +
       (state.q ? "&q=" + encodeURIComponent(state.q) : "");
     var res = await api("/api/dashboard/clients/" + encodeURIComponent(state.clientId) + "/reviews" + qs);
     if (append) { var prev = list.querySelectorAll("article").length;
@@ -889,6 +1067,94 @@ var searchTimer = null;
 document.getElementById("review-search").addEventListener("input", function (ev) {
   clearTimeout(searchTimer);
   searchTimer = setTimeout(function () { state.q = ev.target.value.trim(); loadReviews(0, false); }, 300);
+});
+var sortSelect = document.getElementById("review-sort");
+if (sortSelect) sortSelect.addEventListener("change", function (ev) {
+  state.sort = ev.target.value; loadReviews(0, false); });
+
+// --- Command palette: sections + clients, full keyboard support -------------
+var paletteEl = document.getElementById("palette");
+var paletteInput = document.getElementById("palette-input");
+var paletteList = document.getElementById("palette-list");
+var paletteItems = [], paletteIndex = 0, paletteReturnFocus = null;
+function paletteSources() {
+  var items = [];
+  document.querySelectorAll(".nav a").forEach(function (a) {
+    items.push({ label: a.textContent.trim().replace(/\s+–$/, ""), hint: "Section",
+      run: function () { window.location.hash = a.getAttribute("href");
+        var target = document.querySelector(a.getAttribute("href") + "-h");
+        if (target) target.focus(); } });
+  });
+  state.clients.filter(function (c) { return !c.revoked; }).forEach(function (c) {
+    items.push({ label: c.label || c.id, hint: "Client · " + c.id,
+      run: function () {
+        var select = document.getElementById("client-select");
+        select.value = c.id; selectClient(c.id, true); } });
+  });
+  items.push({ label: "Refresh live data", hint: "Action",
+    run: function () { loadGlobal(); toast("Refreshing live data…"); } });
+  items.push({ label: "Toggle dark mode", hint: "Action",
+    run: function () { if (toggle) toggle.click(); } });
+  return items;
+}
+function renderPalette() {
+  var q = paletteInput.value.trim().toLowerCase();
+  paletteItems = paletteSources().filter(function (i) {
+    return !q || (i.label + " " + i.hint).toLowerCase().indexOf(q) > -1; });
+  paletteIndex = Math.min(paletteIndex, Math.max(0, paletteItems.length - 1));
+  clear(paletteList);
+  if (!paletteItems.length) {
+    var empty = h("li", "palette-empty", "No matches."); empty.setAttribute("role", "option");
+    empty.setAttribute("aria-disabled", "true"); paletteList.appendChild(empty);
+    paletteInput.setAttribute("aria-activedescendant", ""); return;
+  }
+  paletteItems.forEach(function (item, i) {
+    var li = h("li"); li.id = "palette-item-" + i; li.setAttribute("role", "option");
+    li.setAttribute("aria-selected", String(i === paletteIndex));
+    li.appendChild(h("span", null, item.label));
+    li.appendChild(h("span", "hint", item.hint));
+    li.addEventListener("click", function () { closePalette(); item.run(); });
+    li.addEventListener("mousemove", function () {
+      if (paletteIndex !== i) { paletteIndex = i; renderPalette(); } });
+    paletteList.appendChild(li);
+  });
+  paletteInput.setAttribute("aria-activedescendant", "palette-item-" + paletteIndex);
+}
+function openPalette() {
+  if (!paletteEl) return;
+  paletteReturnFocus = document.activeElement;
+  paletteEl.hidden = false; paletteInput.value = ""; paletteIndex = 0;
+  renderPalette(); paletteInput.focus();
+}
+function closePalette() {
+  if (!paletteEl || paletteEl.hidden) return;
+  paletteEl.hidden = true;
+  if (paletteReturnFocus && paletteReturnFocus.focus) paletteReturnFocus.focus();
+}
+var paletteBtn = document.getElementById("palette-btn");
+if (paletteBtn) paletteBtn.addEventListener("click", openPalette);
+if (paletteEl) paletteEl.addEventListener("click", function (ev) {
+  if (ev.target === paletteEl) closePalette(); });
+if (paletteInput) {
+  paletteInput.addEventListener("input", function () { paletteIndex = 0; renderPalette(); });
+  paletteInput.addEventListener("keydown", function (ev) {
+    if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+      ev.preventDefault();
+      paletteIndex = (paletteIndex + (ev.key === "ArrowDown" ? 1 : -1) +
+        paletteItems.length) % Math.max(1, paletteItems.length);
+      renderPalette();
+    } else if (ev.key === "Enter") {
+      ev.preventDefault();
+      var item = paletteItems[paletteIndex];
+      if (item) { closePalette(); item.run(); }
+    } else if (ev.key === "Escape") { ev.preventDefault(); closePalette(); }
+  });
+}
+document.addEventListener("keydown", function (ev) {
+  if ((ev.ctrlKey || ev.metaKey) && String(ev.key).toLowerCase() === "k") {
+    ev.preventDefault();
+    if (paletteEl && paletteEl.hidden) openPalette(); else closePalette();
+  } else if (ev.key === "Escape") closePalette();
 });
 loadGlobal();
 })();

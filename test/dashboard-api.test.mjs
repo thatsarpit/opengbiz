@@ -267,7 +267,7 @@ test("approvals/audit APIs: honest count, redacted audit, pagination, demo rejec
   const ap = await (await worker.fetch(get("/api/dashboard/approvals", cookie), e)).json();
   assert.equal(ap.data.read_only, true);
   assert.equal(ap.data.active_approvals, 0);
-  assert.match(ap.data.note, /no proposal store/);
+  assert.match(ap.data.note, /Proposal queue unavailable|awaiting a human decision/);
   assert.doesNotMatch(JSON.stringify(ap), /supersecretvalue/);
   const audit = await (await worker.fetch(
     get("/api/dashboard/audit?client_id=acme-cafe&limit=1", cookie), e)).json();

@@ -518,7 +518,7 @@ test("worker list_reviews: offset/limit clamping, next_offset, unreplied, summar
   const unreplied = await callTool(e, "gbp_list_reviews", { client_id: "demo", unreplied_only: true });
   assert.equal(unreplied.total_matching, 5); assert.ok(unreplied.reviews.every(r => !r.replied));
   const summary = await callTool(e, "gbp_list_reviews", { client_id: "demo", summary_only: true });
-  assert.deepEqual(Object.keys(summary), ["summary", "truncated"]); assert.equal(summary.truncated, false);
+  assert.deepEqual(Object.keys(summary), ["summary", "truncated", "unreplied_count", "trend"]); assert.equal(summary.truncated, false);
 });
 test("summarize/compact: empty, invalid stars, rounding, truncation", () => {
   assert.deepEqual(summarizeReviews([]), { total: 0, averageRating: 0, unreplied: 0, lowStarUnreplied: 0 });

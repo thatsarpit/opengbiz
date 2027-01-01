@@ -16,7 +16,7 @@ table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid rgb(127 
 
 export function docsHtml(tools) {
   return shell("API docs", `<h2>API / MCP docs</h2>
-  <p>Endpoint: <code>POST /mcp</code> (JSON-RPC, bearer token). Approvals: <code>POST /approvals</code> (separate approval bearer, never given to the calling agent).
+  <p>Endpoint: <code>POST /mcp</code> (JSON-RPC, bearer token). Approvals: <code>POST /approvals</code> (separate approval bearer, never given to the calling agent). Proposals: agent <code>POST /proposals</code> (MCP bearer, pending only), human <code>POST /proposals/{id}/approve|reject</code> (approval bearer). Disconnect: <code>POST /clients/{id}/disconnect</code> (approval bearer).
   Machine-readable list: <a href="/openapi.json">/openapi.json</a>. Demo: <a href="/demo">/demo</a> ·
   <a href="/dashboard">/dashboard</a> (public sample data) · <a href="/app">/app</a>
   (live read-only dashboard, dashboard-token sign-in) · <a href="/health">/health</a>.</p>
@@ -38,7 +38,12 @@ export function openApiJson(tools) {
       "/api/dashboard/bootstrap": { get: { summary: "Dashboard bootstrap: clients (no emails), token alerts, active approvals (session required)" } },
       "/api/dashboard/clients/{id}/overview": { get: { summary: "Live overview: weekly report + profile audit, partial_errors on section failure (session required)" } },
       "/api/dashboard/clients/{id}/reviews": { get: { summary: "Live reviews inbox with drafts, server-side filter/search/pagination (session required)" } },
-      "/api/dashboard/approvals": { get: { summary: "Active approval count + recent approval events; read-only, no proposal store yet (session required)" } },
+      "/api/dashboard/approvals": { get: { summary: "Proposal queue (pending/decided) + active approval count; viewer read-only, deciding needs approval token (session required)" } },
+      "/proposals": { post: { summary: "Agent creates a pending proposal (MCP bearer) — NOT an approval", security: [{ bearer: [] }] },
+        get: { summary: "List proposals (approval bearer)", security: [{ bearer: [] }] } },
+      "/proposals/{id}/approve": { post: { summary: "Human approves proposal (approval bearer): mints hash-bound single-use 15-min approval for exact payload", security: [{ bearer: [] }] } },
+      "/proposals/{id}/reject": { post: { summary: "Human rejects proposal (approval bearer)", security: [{ bearer: [] }] } },
+      "/clients/{id}/disconnect": { post: { summary: "Disconnect client (approval bearer): revoke grant, delete stored token, mark revoked", security: [{ bearer: [] }] } },
       "/api/dashboard/health": { get: { summary: "Dashboard health: clients, token alerts, active approvals (session required)" } },
       "/api/dashboard/audit": { get: { summary: "Audit log page, keyset pagination (session required)" } },
       "/docs": { get: { summary: "HTML docs" } } },

@@ -59,7 +59,7 @@ it on first use. Then open:
 
 | URL | What you get |
 |---|---|
-| `http://localhost:8787/health` | `{"ok":true,"service":"gbp-api","app":"OpenGBiz","version":"2.7.0",...}` |
+| `http://localhost:8787/health` | `{"ok":true,"service":"gbp-api","app":"OpenGBiz","version":"2.8.0",...}` |
 | `http://localhost:8787/demo` | Sample weekly report JSON (fictional café) |
 | `http://localhost:8787/dashboard` | Dashboard UI on sample data |
 | `http://localhost:8787/docs` | Built-in tool/endpoint docs page |
@@ -143,17 +143,17 @@ they pass. See [docs/mcp-setup.md](docs/mcp-setup.md) and
 
 ## Features
 
-32 MCP tools, grouped by what they do. Writes are approval-gated; reads are not.
+35 MCP tools, grouped by what they do. Writes are approval-gated; reads are not.
 
 | Area | Tools | Notes |
 |---|---|---|
 | Clients & health (read) | `gbp_list_clients`, `gbp_client_status`, `gbp_health`, `gbp_token_alerts`, `gbp_onboarding_status` | Token status, expiry warnings, onboarding checklist + next step |
 | Discovery (read) | `gbp_list_accounts`, `gbp_list_locations` | Accounts and locations per connected client |
-| Reviews (read/draft) | `gbp_list_reviews`, `gbp_draft_replies`, `gbp_reply_templates` | Summary + pagination; bulk drafts, low-star first, per-client voice/language (en/Hinglish/Hindi) |
-| Insight (read) | `gbp_profile_audit`, `gbp_competitor_snapshot`, `gbp_performance`, `gbp_search_keywords`, `gbp_weekly_report` | Audit score 0–100 + fixes; competitor data is public caller-supplied only, labelled — no scraping |
+| Reviews (read/draft) | `gbp_list_reviews`, `gbp_draft_replies`, `gbp_reply_templates` | Summary + pagination/filter/search/sort, unreplied count, rating trend over fetched reviews (labelled sample-capped); bulk drafts, low-star first, per-client voice/language (en/Hinglish/Hindi) |
+| Insight (read) | `gbp_profile_audit` (incl. completeness score with honest unknown fields), `gbp_competitor_snapshot`, `gbp_performance`, `gbp_search_keywords`, `gbp_weekly_report` | Audit score 0–100 + fixes; competitor data is public caller-supplied only, labelled — no scraping |
 | Posts & media (read) | `gbp_list_posts`, `gbp_list_media`, `gbp_list_scheduled_posts` | Includes the scheduled-post queue |
-| Writes (approval-gated) | `gbp_reply_review`, `gbp_delete_reply`, `gbp_create_post`, `gbp_update_post`, `gbp_delete_post`, `gbp_schedule_post`, `gbp_upload_media`, `gbp_create_media`, `gbp_delete_media`, `gbp_update_location`, `gbp_update_attributes`, `gbp_set_notifications` | Exact-payload approval, single-use, 15-minute expiry |
-| Internal config (bearer + audit) | `gbp_set_client_voice`, `gbp_cancel_scheduled_post` | No Google write; still authenticated and audited |
+| Writes (approval-gated) | `gbp_reply_review`, `gbp_delete_reply`, `gbp_create_post`, `gbp_update_post`, `gbp_delete_post`, `gbp_schedule_post`, `gbp_upload_media`, `gbp_create_media`, `gbp_delete_media`, `gbp_update_location`, `gbp_update_attributes`, `gbp_set_notifications`, `gbp_disconnect_client` | Exact-payload approval, single-use, 15-minute expiry; disconnect revokes the grant, deletes the stored token, cancels queued posts/proposals |
+| Internal config (bearer + audit) | `gbp_set_client_voice`, `gbp_cancel_scheduled_post`, `gbp_propose_write`, `gbp_list_proposals` | No Google write; still authenticated and audited. Proposals are pending drafts for human decision — never approvals |
 
 Plus, outside MCP: signed single-use OAuth connect links per client, a public
 demo dashboard, `/docs` and `/openapi.json`, Pub/Sub event storage, scheduled
@@ -175,9 +175,13 @@ Two surfaces, honestly labelled:
   once for an 8-hour HttpOnly session cookie, CSRF/origin-checked). Real
   clients, reviews inbox, normalised performance/keywords, approval/audit
   counts and health — with skeleton, empty, error and stale states, dark/light,
-  responsive and keyboard-accessible. It cannot create approvals or write to
-  Google; that stays `POST /approvals` with the approval token. `/app` fails
-  closed (503) until its token is set.
+  responsive and keyboard-accessible, plus a command palette (Ctrl/Cmd-K),
+  toasts, sortable clients table, reviews sort + rating-trend sparkline and
+  profile-completeness fields. The approvals view shows the real proposal
+  queue (migration `0006`) read-only: it cannot approve or write to Google —
+  decisions stay on the approval token (`POST /proposals/{id}/approve|reject`),
+  so a stolen dashboard session cannot publish. `/app` fails closed (503)
+  until its token is set.
 - **`GET /dashboard` — public demo.** The same no-build-step UI on fictional
   sample data only, clearly labelled, zero secrets, no network calls. A
   standalone copy is committed as
@@ -238,7 +242,8 @@ Details and operator rules: [SECURITY.md](SECURITY.md).
 | `GET /app`, `/api/dashboard/*` | dashboard session cookie | Live read-only dashboard (real data) | Health, demo data/UI, docs, landing + privacy pages |
 | `GET /connect`, `GET /oauth/callback` | signed link | Client OAuth connection flow |
 | `POST /mcp` | MCP bearer | JSON-RPC MCP (`initialize`, `tools/list`, `tools/call`) |
-| `POST /approvals`, `POST /connect-link` | approval bearer | Mint approvals; mint signed connect links |
+| `POST /proposals` | MCP bearer | Agent files a pending proposal (exact payload, validated) — NOT an approval; approval bearer rejected here |
+| `POST /approvals`, `GET /proposals`, `POST /proposals/{id}/approve\|reject`, `POST /clients/{id}/disconnect`, `POST /connect-link`, `POST /client-bindings` | approval bearer | Mint approvals; decide proposals (approve mints the hash-bound single-use 15-min approval); disconnect clients; mint signed connect links; set location allowlists |
 | `POST /pubsub` | `x-pubsub-secret` header | Stores pushed events in D1; sends no alert yet; disabled (503) until `PUBSUB_SECRET` is set |
 
 Any other path returns 401 without the MCP bearer, or an endpoint list with it.
@@ -287,7 +292,7 @@ set your secrets. The manual path below is short and is the tested shape.
 4. **Deploy and verify.**
    ```sh
    npx wrangler deploy
-   curl -s https://<your-worker>/health   # expect {"ok":true,...,"version":"2.7.0"}
+   curl -s https://<your-worker>/health   # expect {"ok":true,...,"version":"2.8.0"}
    ```
    Then open `/demo` and `/dashboard` on your Worker URL, and register
    `https://<your-worker>/mcp` with the bearer header in your MCP client.
@@ -357,13 +362,13 @@ than trusting a table here.
 |---|---|---|---|
 | Price model | Free, MIT; Cloudflare free tier | Per-location subscription | Free code; you run a server |
 | Deploy | Cloudflare Workers + D1, no server/Docker | SaaS only | Typically Docker + a database server |
-| Agent access | 32 MCP tools, multi-client | AI reply features inside their UI | Varies; MCP support varies |
+| Agent access | 35 MCP tools, multi-client | AI reply features inside their UI | Varies; MCP support varies |
 | Approval safety | Exact-payload hash, single-use, 15-min, separate human token | Approval usually optional/in-app | Approval inbox in some |
 | Reports | Weekly text + structured data via MCP/dashboard | Built-in dashboards | Built-in dashboards |
 
 ## Known limits
 
-Current as of v2.7.0 (2027-01-01). Verified locally with the test suite and
+Current as of v2.8.0 (2027-01-01). Verified locally with the test suite and
 direct demo endpoint/tool exercise; not yet verified against a live public
 deployment.
 
@@ -392,9 +397,15 @@ deployment.
 - **`/pubsub` events are stored, not verified as Google-signed:** the
   shared-secret header check stops casual forgery; OIDC verification of
   Google's push JWT is not implemented.
-- **No revoke/disconnect tool:** revocation is manual (set `revoked=1`/delete
-  the row in D1, and/or revoke in Google Account permissions). `google_email`
-  is not populated yet.
+- **Disconnect:** `POST /clients/{id}/disconnect` (approval bearer) or the
+  approval-gated `gbp_disconnect_client` tool revokes the Google grant (best
+  effort), deletes the stored token value, marks the client revoked and
+  cancels queued posts/pending proposals. `google_email` is not populated yet.
+- **No Q&A management:** Google's Business Profile Q&A API is not called by
+  this code (no tool exists), so questions/answers cannot be listed or
+  answered here — use the Google Maps/Business Profile UI. Adding it needs
+  the Q&A API enabled + quota under the same Basic API Access approval; it is
+  deliberately not faked with scraped or sample data.
 
 ## Roadmap
 
@@ -403,7 +414,8 @@ deployment.
 - [ ] New-review alerts (Pub/Sub OIDC verification + notification delivery;
       today events are stored only)
 - [x] Normalised performance/keywords inside weekly reports + dashboard
-- [ ] Revoke/disconnect tool (today: manual)
+- [x] Approval-queue proposals + revoke/disconnect tool
+- [ ] Q&A via Google's Q&A API once enabled/quota-approved (see Known limits)
 - [ ] Full MCP transport compatibility (`ping`/`notifications`/SSE) + a
       verified client matrix
 

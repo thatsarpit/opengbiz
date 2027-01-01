@@ -24,3 +24,19 @@ curl -s "$WORKER/mcp" \
   -H "content-type: application/json" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"gbp_reply_review","arguments":{...same payload...,"approval_id":"<approval_id>"}}}'
 EOF
+
+echo
+echo "Alternative — proposal queue: agent files the exact payload, human decides."
+cat <<'EOS'
+# Agent (MCP token): create pending proposal (grants nothing)
+curl -s "$WORKER/proposals" -H "Authorization: Bearer $MCP_BEARER_TOKEN" \
+  -H "content-type: application/json" \
+  -d '{"tool":"gbp_reply_review","payload":{...same payload...}}'
+# Human (approval token): approve -> returns approval_id (15 min, single-use)
+curl -s -X POST "$WORKER/proposals/<proposal_id>/approve" \
+  -H "Authorization: Bearer $APPROVAL_BEARER_TOKEN"
+# ...or reject:
+curl -s -X POST "$WORKER/proposals/<proposal_id>/reject" \
+  -H "Authorization: Bearer $APPROVAL_BEARER_TOKEN" \
+  -H "content-type: application/json" -d '{"note":"tone off"}'
+EOS

@@ -6,6 +6,22 @@ semantic versioning. A code release is not a deployment: upgrading a live
 Worker additionally requires the pre-deploy gate in `DEPLOY.md` (migrations
 first, secrets as Secret bindings, distinct approval token).
 
+## [2.8.0] — 2027-01-01
+
+### Added
+- Feature completeness: approval-queue proposals store (migration
+  `0006_proposals.sql`; agent `POST /proposals` / `gbp_propose_write` creates
+  a pending proposal only, human approval token approves/rejects, approval
+  mints the existing hash-bound single-use 15-min approval; dashboard queue
+  is a read-only viewer), reviews filter/search/sort + rating trend
+  (sample-capped labelling) + read-only templates/voice in the dashboard,
+  profile completeness score with honest unknown fields, approval-gated
+  client disconnect (`POST /clients/{id}/disconnect`,
+  `gbp_disconnect_client`: revoke grant, delete stored token, cancel queued
+  posts/proposals), and dashboard command palette/toasts/sortable
+  tables/sparkline. MCP tools 32 -> 35. Q&A remains unimplemented (no Google
+  Q&A API tool/quota) and is documented as such, not faked.
+
 ## [2.7.0] — 2027-01-01
 
 ### Added
@@ -52,7 +68,6 @@ first, secrets as Secret bindings, distinct approval token).
   previously suggested the query form worked.
 
 ### Planned
-- Proposals store for a real approval queue in the dashboard.
 - Pub/Sub OIDC verification so direct Google push subscriptions can
   authenticate without a relay; new-review alerts on stored events.
 - CI workflow on main (blocked on GitHub App workflows permission) and a

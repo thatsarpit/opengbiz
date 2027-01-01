@@ -72,12 +72,12 @@ test("smoke: 503 on unauthenticated checks points at secret config", async () =>
 
 test("migrations: contiguous, ordered, idempotent except 0003/0005 ALTERs (run once)", () => {
   const files = readdirSync(new URL("../migrations", import.meta.url)).sort();
-  assert.deepEqual(files, ["0001_init.sql", "0002_features.sql", "0003_security.sql", "0004_indexes.sql", "0005_client_bindings.sql"]);
+  assert.deepEqual(files, ["0001_init.sql", "0002_features.sql", "0003_security.sql", "0004_indexes.sql", "0005_client_bindings.sql", "0006_proposals.sql"]);
   for (const f of files) {
     const sql = read(`migrations/${f}`);
     for (const m of sql.matchAll(/CREATE (TABLE|INDEX) (?!IF NOT EXISTS)/g))
       assert.fail(`${f}: CREATE ${m[1]} without IF NOT EXISTS`);
-    if (!["0003_security.sql","0005_client_bindings.sql"].includes(f)) assert.ok(!/^ALTER TABLE/m.test(sql), `${f} must not ALTER`);
+    if (!["0003_security.sql","0005_client_bindings.sql", "0006_proposals.sql"].includes(f)) assert.ok(!/^ALTER TABLE/m.test(sql), `${f} must not ALTER`);
   }
   const alters = read("migrations/0003_security.sql").match(/^ALTER TABLE/gm) || [];
   assert.equal(alters.length, 2);

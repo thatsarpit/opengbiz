@@ -40,12 +40,36 @@ exact payload.
 - Approvals fail closed: if `APPROVAL_BEARER_TOKEN` is unset, under 16 chars,
   or equal to `MCP_BEARER_TOKEN`, `POST /approvals` returns 503.
 
+## Proposal queue (agent drafts, human decides)
+
+Instead of the human re-typing the payload into `POST /approvals`, the agent
+can file it as a pending proposal and the human decides on the exact stored
+payload (migration `0006_proposals.sql`):
+
+1. Agent (MCP token): `POST /proposals {"tool":"gbp_reply_review","payload":{...}}`
+   or the `gbp_propose_write` MCP tool. Validation + guardrails run now;
+   status is `pending` (default 7-day expiry). This grants nothing.
+2. Human reviews the queue in `/app` (read-only viewer) or
+   `GET /proposals?status=pending` (approval token).
+3. Human decides with the approval token:
+   `POST /proposals/{id}/approve` mints the standard hash-bound, single-use,
+   15-minute approval for the identical payload (re-validated at decision
+   time; hash mismatch or a since-disconnected client is refused), or
+   `POST /proposals/{id}/reject {"note":"..."}`.
+4. Agent executes with the returned `approval_id` as above.
+
+The MCP token is rejected on approve/reject and the approval token is
+rejected on proposal creation, so the agent cannot self-approve. Every step
+writes an audit row (`proposal_created` / `proposal_approved` /
+`proposal_rejected` / `approval_created`).
+
 ## What it does not guarantee (yet)
 
 - Approval is a human-held token, not proven human identity. Whoever holds
   the approval token can approve; there is no per-approver identity yet.
-- The dashboard approval queue is a demo/local preview and cannot create real
-  approvals.
+- The dashboard (`/app`) approval queue is a read-only viewer of real
+  proposals; it cannot approve — decisions need the approval token above.
+  The public `/dashboard` queue remains a demo/local preview.
 - Treat `approval_id` as a capability: pass it only to the executing agent,
   never log or share it.
 

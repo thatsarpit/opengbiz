@@ -3,7 +3,7 @@
 Operator runbook for deploying or upgrading the Worker. Names and placeholders
 only — never paste a real secret value into this file, git, or chat.
 
-Current code: **v2.7.0** (see `CHANGELOG.md`); `/health` reports `2.7.0`
+Current code: **v2.8.0** (see `CHANGELOG.md`); `/health` reports `2.8.0`
 once deployed. A code release is not a deployment — follow the gate below.
 
 > **Pre-deploy gate — all four, every upgrade:**
@@ -44,7 +44,7 @@ in `[vars]`; secrets are set in §5 and never written into this file.
 
 The code reads `env.DB` and touches **only `gbp_`-prefixed tables**
 (`gbp_clients`, `gbp_approvals`, `gbp_events`, `gbp_audit_log`,
-`gbp_scheduled_posts`, `gbp_client_voice`, `gbp_connect_nonces`).
+`gbp_scheduled_posts`, `gbp_client_voice`, `gbp_connect_nonces`, `gbp_proposals`).
 
 ### Fresh install
 
@@ -104,9 +104,12 @@ npx wrangler d1 migrations list <db> --remote
 | `0003_security.sql` | connect nonces, expiry indexes, `attempts`/`claimed_at` columns | **No — exactly once** (the two `ALTER TABLE`s) |
 | `0004_indexes.sql` | housekeeping/list indexes | Yes |
 | `0005_client_bindings.sql` | client location allowlist + Pub/Sub message dedupe | **No — exactly once** (`ALTER TABLE`s; code runs pre-migration in legacy mode) |
+| `0006_proposals.sql` | approval-queue proposals store (`gbp_proposals`) | Yes (`IF NOT EXISTS`) |
 
 Never edit or rename a migration that has been applied anywhere — tracking
-is by file name. The next schema change takes `0006`.
+is by file name. The Worker degrades honestly pre-`0006`: proposal endpoints
+return `migration_required` (503) and the dashboard approvals view says the
+queue is unavailable instead of inventing one.
 
 ## 4. Google Cloud: OAuth + API access
 
@@ -309,3 +312,9 @@ not a rollback step.
 - [ ] Full test suite green; smoke script passes against the deployed origin
       with `--require-token` and the expected version.
 - [ ] Secret scan clean; no real client names, emails, or tokens in the tree.
+
+## 12. Screenshots (real capture only)
+
+`node scripts/preview.mjs && CHROME_BIN=/path/to/chrome node scripts/capture-screenshots.mjs`
+writes demo-data dashboard PNGs to `assets/` (labelled demo in the UI itself).
+Never fake a screenshot; if no browser is available, leave the PNG out.

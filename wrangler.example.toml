@@ -38,7 +38,7 @@ crons = ["*/15 * * * *"]
 GOOGLE_APP_STATUS = "testing"
 
 # D1 binding. The code reads env.DB and uses gbp_-prefixed tables only, so:
-#  - Fresh install: create a new D1 (above) and apply migrations 0001-0005.
+#  - Fresh install: create a new D1 (above) and apply migrations 0001-0006.
 #  - Existing/shared D1 (e.g. an account at its D1 database limit): point
 #    database_name/database_id at that existing database instead. The gbp_
 #    tables coexist with other apps' tables; no other table is touched.

@@ -18,6 +18,9 @@ import { validatePost, validateScheduledPost, runScheduler } from "./scheduler.m
 import { onboardingStatus, tokenAlerts, validateMedia } from "./onboarding.mjs";
 import { demoDashboardHtml, docsHtml, openApiJson } from "./pages.mjs";
 import { handleDashboardRoute } from "./dashboard-api.mjs";
+import { insertProposal, getProposal, listProposals, claimProposalDecision,
+  publicProposal, proposalStatus, PROPOSAL_STATUSES } from "./proposals.mjs";
+import { filterReviews, ratingTrend, REVIEW_FILTERS, REVIEW_SORTS } from "./insights.mjs";
 import { bearerOk, secretConfigured, timingSafeEqualStr, canonicalStringify, redactSecrets,
   isClientId, isAccountName, isLocationName, isAccountLocation, isReviewId, isPostName,
   isMediaName, isPubsubTopic, isPublicHttpsUrl, createRateLimiter, signState, verifyState,
@@ -40,9 +43,10 @@ after which stored tokens are deleted.</p><p><a href="/gbp">Home</a></p></body><
 // Internal config/queue-cancel: MCP bearer + audit only.
 const WRITE_TOOLS = new Set(["gbp_reply_review","gbp_delete_reply","gbp_create_post","gbp_update_post","gbp_delete_post",
   "gbp_create_media","gbp_upload_media","gbp_delete_media","gbp_update_location","gbp_update_attributes",
-  "gbp_set_notifications","gbp_schedule_post"]);
+  "gbp_set_notifications","gbp_schedule_post","gbp_disconnect_client"]);
 const OPT = ["approval_id","summary_only","limit","offset","unreplied_only","metrics","account_location",
-  "location","label","days","voice","competitors","you","start","end","start_month","end_month","status","update_mask","account"];
+  "location","label","days","voice","competitors","you","start","end","start_month","end_month","status","update_mask","account",
+  "filter","q","sort","min_stars","max_stars","ttl_hours","reason"];
 const TOOLS = [
   ["gbp_list_clients","List connected clients with token status",{}],
   ["gbp_client_status","Per-client token/health status",{client_id:"string"}],
@@ -51,7 +55,7 @@ const TOOLS = [
   ["gbp_onboarding_status","Client onboarding checklist: connected/token/accounts/locations/reviews + next step",{client_id:"string",account:"string",account_location:"string"}],
   ["gbp_list_accounts","List GBP accounts for a client",{client_id:"string"}],
   ["gbp_list_locations","List locations for account",{client_id:"string",account:"accounts/{id}"}],
-  ["gbp_list_reviews","Reviews summary + compact page (summary_only, limit, offset, unreplied_only)",{client_id:"string",account_location:"accounts/{id}/locations/{id}",summary_only:"boolean",limit:"number",offset:"number",unreplied_only:"boolean"}],
+  ["gbp_list_reviews","Reviews summary + compact page (summary_only, limit, offset, unreplied_only, filter all|unreplied|low|replied, q search, sort priority|newest|oldest|stars_desc|stars_asc, min_stars/max_stars; response adds unreplied_count + rating trend over fetched reviews, sample-capped when truncated)",{client_id:"string",account_location:"accounts/{id}/locations/{id}",summary_only:"boolean",limit:"number",offset:"number",unreplied_only:"boolean",filter:"string",q:"string",sort:"string",min_stars:"number",max_stars:"number"}],
   ["gbp_draft_replies","Bulk reply DRAFTS for unreplied reviews, low-star first, per client voice/language (en/hinglish/hi). Drafts only; post via approval-gated gbp_reply_review.",{client_id:"string",account_location:"string",voice:"object",limit:"number"}],
   ["gbp_reply_templates","Template catalog + saved client voice",{client_id:"string"}],
   ["gbp_set_client_voice","Save client reply voice (tone/language/signoff/business_name). Internal config, bearer+audit.",{client_id:"string",voice:"object"}],
@@ -76,6 +80,9 @@ const TOOLS = [
   ["gbp_update_location","WRITE approval-gated: patch hours/phone/website/description etc",{client_id:"string",location:"locations/{id}",patch:"object",update_mask:"string",approval_id:"string"}],
   ["gbp_update_attributes","WRITE approval-gated: patch location attributes",{client_id:"string",location:"locations/{id}",attributes:"array",approval_id:"string"}],
   ["gbp_set_notifications","WRITE approval-gated: set Pub/Sub notification topic (events are stored by /pubsub; no alert is sent yet)",{client_id:"string",account:"accounts/{id}",pubsub_topic:"projects/{p}/topics/{t}",approval_id:"string"}],
+  ["gbp_propose_write","Propose an exact write payload for human decision (approval queue). Creates a pending proposal only — NOT an approval, nothing executes. A human approves/rejects with the approval token (POST /proposals/{id}/approve|reject); approval mints the usual hash-bound single-use 15-min approval.",{tool:"string",payload:"object",ttl_hours:"number"}],
+  ["gbp_list_proposals","List approval-queue proposals (status pending|approved|rejected|expired, optional client_id). Read-only; deciding needs the human-held approval token.",{client_id:"string",status:"string",limit:"number"}],
+  ["gbp_disconnect_client","WRITE approval-gated: disconnect a client — revoke its Google grant (best effort), delete the stored refresh token, mark revoked, cancel queued scheduled posts and pending proposals. Reconnect needs a fresh signed connect link.",{client_id:"string",reason:"string",approval_id:"string"}],
 ].map(([name,description,props])=>({name,description,inputSchema:{type:"object",
   properties:Object.fromEntries(Object.entries(props).map(([k,v])=>[k,{type:v==="array"?"array":v==="boolean"?"boolean":v==="number"?"number":v==="object"?"object":"string"}])),
   required:Object.keys(props).filter(k=>!OPT.includes(k))}}));
@@ -96,6 +103,7 @@ const WRITE_PAYLOAD_KEYS = {
   gbp_update_location: ["client_id","location","patch","update_mask"],
   gbp_update_attributes: ["client_id","location","attributes"],
   gbp_set_notifications: ["client_id","account","pubsub_topic"],
+  gbp_disconnect_client: ["client_id","reason"],
 };
 
 // --- Token encryption: AES-256-GCM, random 96-bit IV, key HKDF-derived from the
@@ -166,6 +174,7 @@ const limiters = {
   authFail: createRateLimiter({ limit: 30, windowMs: 10 * 60e3 }),
   mcp: createRateLimiter({ limit: 300, windowMs: 60e3 }),
   approvals: createRateLimiter({ limit: 30, windowMs: 60e3 }),
+  proposals: createRateLimiter({ limit: 60, windowMs: 60e3 }),
   connect: createRateLimiter({ limit: 30, windowMs: 60e3 }),
   pubsub: createRateLimiter({ limit: 120, windowMs: 60e3 }),
 };
@@ -218,6 +227,86 @@ async function consumeApproval(env, tool, args) {
     .bind(approval_id, hash, new Date().toISOString()).run();
   if ((r.meta?.changes || 0) !== 1)
     throw err("approval_invalid", "write blocked: approval invalid/expired/mismatched/already used");
+}
+// --- Wave E: proposals + disconnect -----------------------------------------
+// Creating a proposal validates the exact payload exactly like approval mint
+// (guardrails, binding, unknown keys) but grants nothing: status stays
+// pending until the human-held approval bearer decides.
+async function createProposal(env, tool, payload, ttlHours) {
+  if (!WRITE_TOOLS.has(tool) || !SUPPORTED_TOOLS.has(tool))
+    throw invalid("tool must be an approval-gated write tool");
+  if (!payload || typeof payload !== "object" || Array.isArray(payload))
+    throw invalid("payload must be an object (exact write arguments, without approval_id)");
+  const validated = await validateWriteArgs(env, tool, payload, { mint: true });
+  const id = crypto.randomUUID();
+  const canonical = canonicalStringify({ tool, payload });
+  const preview = approvalPreview(tool, payload);
+  const expiresAt = await insertProposal(env, { id, clientId: payload.client_id, tool,
+    payload, payloadHash: await sha256(canonical), preview, ttlHours });
+  await audit(env, payload.client_id, "proposal_created", `${tool} ${id}`);
+  return { proposal_id: id, status: "pending", tool, client_id: payload.client_id,
+    client_label: validated.binding.label, preview, payload, canonical_payload: canonical,
+    expires_at: expiresAt,
+    binding: { mode: validated.binding.mode, allowed_resources: validated.binding.allowed,
+      matched: validated.binding.matched },
+    warnings: validated.binding.mode === "legacy_unbound"
+      ? [`WARNING: client ${payload.client_id} has no location allowlist (legacy unbound) — approver must verify the target belongs to this client.`] : [],
+    note: "Proposal only — NOT an approval. Nothing executes until a human approves with the approval token (POST /proposals/{id}/approve), which mints a hash-bound, single-use, 15-minute approval for this exact payload." };
+}
+// Mint the existing exact-payload approval (shared by POST /approvals and
+// proposal approval so both paths produce identical semantics + response).
+async function mintApproval(env, tool, payload, validated, presetId = null) {
+  const id = presetId || crypto.randomUUID();
+  const canonical = canonicalStringify({ tool, payload });
+  if (!presetId) {
+    await env.DB.prepare("INSERT INTO gbp_approvals(id,payload_hash,expires_at) VALUES(?,?,?)")
+      .bind(id, await sha256(canonical), new Date(Date.now() + 15 * 60e3).toISOString()).run();
+    await audit(env, payload.client_id, "approval_created", tool);
+  }
+  const target = payload.account_location || payload.location || payload.post_name ||
+    payload.media_name || payload.account || null;
+  const preview = approvalPreview(tool, payload);
+  const executed_payload = { ...payload,
+    ...(validated.mediaNorm ? { media: validated.mediaNorm } : {}),
+    ...(tool === "gbp_update_post" ? { update_mask: payload.update_mask || "summary" } : {}) };
+  const binding = validated.binding;
+  return { approval_id: id, expires_in_minutes: 15, tool, client_id: payload.client_id,
+    client_label: binding.label, target, preview, payload, canonical_payload: canonical,
+    executed_payload,
+    binding: { mode: binding.mode, allowed_resources: binding.allowed, matched: binding.matched },
+    warnings: binding.mode === "legacy_unbound"
+      ? [`WARNING: client ${payload.client_id} has no location allowlist (legacy unbound) — verify ${target} belongs to this client, then set one via POST /client-bindings.`] : [],
+    summary: `${tool} for client ${payload.client_id}${binding.label ? ` (${binding.label})` : ""}${target ? ` on ${target}` : ""}: ${preview} — verify this is the intended business + exact content (full payload below) before the agent executes.` };
+}
+// Disconnect: revoke the Google grant (best effort), delete the stored token
+// value, mark revoked, cancel queued posts + pending proposals. The client
+// row stays for audit history; reconnect mints a fresh signed connect link.
+async function disconnectClient(env, clientId, reason) {
+  const row = await env.DB.prepare(
+    "SELECT id,label,refresh_token_enc,revoked FROM gbp_clients WHERE id=?").bind(clientId).first();
+  if (!row) throw err("unknown_client", `unknown client ${clientId}`);
+  if (row.revoked) return { client_id: clientId, label: row.label, revoked: true,
+    already_revoked: true, token_deleted: !row.refresh_token_enc,
+    note: "Client was already disconnected; stored token is deleted." };
+  let googleRevoked = false;
+  try { const refresh = await dec(env, clientId, row.refresh_token_enc);
+    await revokeGoogleToken(refresh); googleRevoked = true; } catch { /* token already unusable */ }
+  await env.DB.prepare("UPDATE gbp_clients SET revoked=1, refresh_token_enc='' WHERE id=?")
+    .bind(clientId).run();
+  let cancelledPosts = 0, cancelledProposals = 0;
+  try { const r = await env.DB.prepare(
+    "UPDATE gbp_scheduled_posts SET status='cancelled' WHERE client_id=? AND status='queued'")
+    .bind(clientId).run(); cancelledPosts = r.meta?.changes || 0; } catch {}
+  try { const r = await env.DB.prepare(
+    `UPDATE gbp_proposals SET status='rejected', decision_note='client disconnected',
+       decided_at=CURRENT_TIMESTAMP WHERE client_id=? AND status='pending'`)
+    .bind(clientId).run(); cancelledProposals = r.meta?.changes || 0; } catch { /* pre-0006 */ }
+  await audit(env, clientId, "client_disconnected",
+    `token deleted, revoked${reason ? ` (${String(reason).slice(0, 120)})` : ""}`);
+  return { client_id: clientId, label: row.label, revoked: true, already_revoked: false,
+    token_deleted: true, google_grant_revoke_attempted: googleRevoked,
+    cancelled_scheduled_posts: cancelledPosts, cancelled_pending_proposals: cancelledProposals,
+    note: "Stored refresh token deleted and client marked revoked. Reconnect via POST /connect-link (approval bearer) if needed." };
 }
 const LOCATION_MASK_FIELDS = new Set(["title","phoneNumbers","websiteUri","regularHours","specialHours",
   "profile.description","categories","storefrontAddress","serviceArea","openInfo","labels","latlng","metadata"]);
@@ -323,6 +412,7 @@ function approvalPreview(tool, p) {
     case "gbp_update_location": return `patch ${p.location} fields ${p.update_mask}: ${full(p.patch)}`;
     case "gbp_update_attributes": return `patch ${p.location} attributes: ${full(p.attributes)}`;
     case "gbp_set_notifications": return `set Pub/Sub alerts on ${p.account} to ${full(p.pubsub_topic)}`;
+    case "gbp_disconnect_client": return `DISCONNECT client ${p.client_id}: revoke Google grant, delete stored token, mark revoked, cancel queued posts + pending proposals${p.reason ? ` (reason: ${full(p.reason)})` : ""}`;
     default: return full(p);
   }
 }
@@ -405,6 +495,10 @@ async function validateWriteArgs(env, name, a, { mint = false } = {}) {
     case "gbp_set_notifications":
       if (!isAccountName(a.account)) throw invalid("account must be accounts/{id}");
       if (!isPubsubTopic(a.pubsub_topic)) throw invalid("pubsub_topic must be projects/{p}/topics/{t}");
+      break;
+    case "gbp_disconnect_client":
+      if (a.reason !== undefined && (typeof a.reason !== "string" || a.reason.length > 500))
+        throw invalid("reason must be a string, max 500 chars");
       break;
   }
   // Binding last (after format checks): a cross-client target never mints and
@@ -510,6 +604,22 @@ async function callTool(env, name, a) {
         .bind(id, a.client_id, a.account_location, JSON.stringify(a.post), new Date(a.publish_at).toISOString()).run();
       out = { scheduled_id: id, status: "queued", publish_at: new Date(a.publish_at).toISOString(),
         note: "Approved at queue time; cron publishes the exact approved payload." }; }
+    else if (name === "gbp_propose_write") {
+      out = await createProposal(env, a.tool, a.payload, a.ttl_hours); }
+    else if (name === "gbp_list_proposals") {
+      if (a.status !== undefined && !PROPOSAL_STATUSES.includes(a.status))
+        throw invalid(`status must be one of ${PROPOSAL_STATUSES.join("|")}`);
+      if (a.client_id !== undefined && !isClientId(a.client_id))
+        throw invalid("client_id must be a lowercase slug");
+      const rows = await listProposals(env,
+        { status: a.status || null, clientId: a.client_id || null, limit: a.limit });
+      if (rows === null) throw err("migration_required",
+        "proposals store unavailable: apply migrations/0006_proposals.sql first");
+      out = { proposals: rows, count: rows.length,
+        note: "Read-only. Approve/reject needs the human-held approval token: POST /proposals/{id}/approve|reject." }; }
+    else if (name === "gbp_disconnect_client") {
+      // Approval already consumed above (WRITE_TOOLS); payload was hash-bound.
+      out = await disconnectClient(env, a.client_id, a.reason); }
     else if (name === "gbp_competitor_snapshot") {
       needClient();
       if ((Array.isArray(a.competitors) && a.competitors.length) || a.you) {
@@ -554,13 +664,26 @@ async function callTool(env, name, a) {
         case "gbp_list_reviews": {
           const all = await c.listReviews(needAL());
           const summary = summarizeReviews(all);
+          const compact = all.map(compactReview);
+          const trend = ratingTrend(compact, { sampleCapped: !!all.truncated });
           if (a.summary_only) { out = { summary, truncated: !!all.truncated,
+            unreplied_count: summary.unreplied, trend,
             ...(all.truncated ? { warning: "scan capped; summary covers fetched reviews only, not the profile total" } : {}) }; break; }
-          let rows = all.map(compactReview);
-          if (a.unreplied_only) rows = rows.filter(r => !r.replied);
+          if (a.filter !== undefined && !REVIEW_FILTERS.includes(a.filter))
+            throw invalid(`filter must be one of ${REVIEW_FILTERS.join("|")}`);
+          if (a.sort !== undefined && !REVIEW_SORTS.includes(a.sort))
+            throw invalid(`sort must be one of ${REVIEW_SORTS.join("|")}`);
+          const starArg = v => v === undefined ? null
+            : (Number.isFinite(Number(v)) && Number(v) >= 1 && Number(v) <= 5
+              ? Math.trunc(Number(v)) : (() => { throw invalid("min_stars/max_stars must be 1-5"); })());
+          let rows = filterReviews(compact, {
+            filter: a.filter || (a.unreplied_only ? "unreplied" : "all"),
+            q: a.q || "", sort: a.sort || "priority",
+            minStars: starArg(a.min_stars), maxStars: starArg(a.max_stars) });
           const offset = clampInt(a.offset, 0, 0, 100000), limit = clampInt(a.limit, 20, 1, 50);
           out = { summary, truncated: !!all.truncated, total_matching: rows.length, offset, limit,
-            next_offset: offset + limit < rows.length ? offset + limit : null,
+            unreplied_count: summary.unreplied, low_star_unreplied: summary.lowStarUnreplied,
+            trend, next_offset: offset + limit < rows.length ? offset + limit : null,
             reviews: rows.slice(offset, offset + limit) }; break; }
         case "gbp_draft_replies": {
           const voice = { ...(await savedVoice(env, a.client_id)), ...(a.voice && typeof a.voice === "object" ? a.voice : {}) };
@@ -581,7 +704,8 @@ async function callTool(env, name, a) {
           const al = a.account_location || (isDemo(a.client_id) ? DEMO_ACCOUNT_LOCATION : null);
           const validAl = al && isAccountLocation(al) ? al : null;
           const [media, posts, reviews] = await Promise.all([
-            validAl ? c.listMedia(validAl).catch(() => []) : [], validAl ? c.listPosts(validAl).catch(() => []) : [],
+            validAl ? c.listMedia(validAl).catch(() => null) : null,
+            validAl ? c.listPosts(validAl).catch(() => []) : [],
             validAl ? c.listReviews(validAl).catch(() => []) : []]);
           out = { location: location.title || location.name, ...profileAudit({ location, media, posts, reviews }) }; break; }
         case "gbp_performance": { const { start, end } = dateRange(a);
@@ -670,6 +794,8 @@ export default {
         "DELETE FROM gbp_connect_nonces WHERE expires_at<?",
         "DELETE FROM gbp_events WHERE created_at<datetime('now','-90 days')",
         "DELETE FROM gbp_audit_log WHERE created_at<datetime('now','-90 days')",
+        "DELETE FROM gbp_proposals WHERE status!='pending' AND decided_at<datetime('now','-90 days')",
+        "DELETE FROM gbp_proposals WHERE status='pending' AND expires_at<datetime('now','-90 days')",
       ]) { try { const st = env.DB.prepare(sql);
         await (sql.includes("?") ? st.bind(dayAgo) : st).run(); } catch {} }
     })()); },
@@ -679,6 +805,12 @@ export default {
     const path = url.pathname;
     const getOnly = ["/connect", "/oauth/callback", "/demo", "/dashboard", "/app", "/docs", "/openapi.json", "/health", "/gbp", "/gbp/privacy"];
     const postOnly = ["/pubsub", "/approvals", "/connect-link", "/client-bindings", "/mcp"];
+    const proposalAction = path.match(/^\/proposals\/([A-Za-z0-9-]{1,64})\/(approve|reject)$/);
+    const disconnectPath = path.match(/^\/clients\/([a-z0-9][a-z0-9-]{0,63})\/disconnect$/);
+    if ((proposalAction || disconnectPath) && req.method !== "POST")
+      return json({ error: { code: "method_not_allowed", message: "POST only", retryable: false } }, 405);
+    if (path === "/proposals" && !["GET", "POST"].includes(req.method))
+      return json({ error: { code: "method_not_allowed", message: "GET or POST only", retryable: false } }, 405);
     if (getOnly.includes(path) && req.method !== "GET")
       return json({ error: { code: "method_not_allowed", message: "GET only", retryable: false } }, 405);
     if (postOnly.includes(path) && req.method !== "POST")
@@ -855,29 +987,104 @@ export default {
       let validated;
       try { validated = await validateWriteArgs(env, tool, payload, { mint: true }); }
       catch (e) { return json({ error: { code: e.code || "invalid_argument", message: e.message, retryable: false } }, 400); }
-      const id = crypto.randomUUID();
-      const canonical = canonicalStringify({ tool, payload });
+      return json(await mintApproval(env, tool, payload, validated)); }
+    if (path === "/proposals" && req.method === "POST") {
+      // Agent lane (MCP bearer): create a pending proposal. NOT an approval —
+      // the approval bearer is deliberately rejected here and the MCP bearer
+      // is rejected on approve/reject, so the agent cannot self-approve.
+      const gate = rateGate(limiters.proposals, req) || authGate(req, env, "mcp");
+      if (gate) return gate;
+      const body = await readJsonBody(req, 65536);
+      try {
+        return json(await createProposal(env, body?.tool, body?.payload, body?.ttl_hours), 201);
+      } catch (e) {
+        const status = e.code === "migration_required" ? 503
+          : e.code === "unknown_client" ? 404 : 400;
+        return json({ error: { code: e.code || "invalid_argument", message: e.message, retryable: false } }, status); } }
+    if (path === "/proposals" && req.method === "GET") {
+      // Human lane (approval bearer). Dashboard session reads the same queue
+      // via GET /api/dashboard/approvals.
+      const gate = rateGate(limiters.approvals, req) || authGate(req, env, "approval");
+      if (gate) return gate;
+      const status = url.searchParams.get("status") || null;
+      const clientId = url.searchParams.get("client_id") || null;
+      if (status && !PROPOSAL_STATUSES.includes(status))
+        return json({ error: { code: "invalid_argument", message: `status must be one of ${PROPOSAL_STATUSES.join("|")}`, retryable: false } }, 400);
+      if (clientId && !isClientId(clientId))
+        return json({ error: { code: "invalid_argument", message: "client_id must be a lowercase slug", retryable: false } }, 400);
+      const rows = await listProposals(env, { status, clientId,
+        limit: url.searchParams.get("limit") });
+      if (rows === null)
+        return json({ error: { code: "migration_required", message: "proposals store unavailable: apply migrations/0006_proposals.sql first", retryable: false } }, 503);
+      return json({ proposals: rows, count: rows.length }); }
+    if (proposalAction) {
+      const gate = rateGate(limiters.approvals, req) || authGate(req, env, "approval");
+      if (gate) return gate;
+      const [, proposalId, action] = proposalAction;
+      const body = await readJsonBody(req, 16384).catch(e => {
+        if (e.code === "invalid_json") return {}; throw e; });
+      let row;
+      try { row = await getProposal(env, proposalId); }
+      catch (e) { return json({ error: { code: e.code || "internal", message: e.message, retryable: false } },
+        e.code === "migration_required" ? 503 : 500); }
+      if (!row)
+        return json({ error: { code: "unknown_proposal", message: `unknown proposal ${proposalId}`, retryable: false } }, 404);
+      const effective = proposalStatus(row);
+      if (effective !== "pending")
+        return json({ error: { code: effective === "expired" ? "proposal_expired" : "proposal_already_decided",
+          message: `proposal is ${effective}; only a pending, unexpired proposal can be decided`, retryable: false },
+          proposal: publicProposal(row) }, 409);
+      if (action === "reject") {
+        const won = await claimProposalDecision(env, proposalId,
+          { status: "rejected", note: typeof body?.note === "string" ? body.note : null });
+        if (!won) return json({ error: { code: "proposal_already_decided",
+          message: "proposal was decided concurrently", retryable: false } }, 409);
+        await audit(env, row.client_id, "proposal_rejected", `${row.tool} ${proposalId}`);
+        return json({ proposal_id: proposalId, status: "rejected", tool: row.tool,
+          client_id: row.client_id, note: "Rejected. Nothing was approved or executed." }); }
+      // Approve: re-validate the exact stored payload (client may have been
+      // disconnected / binding changed since proposal), verify the hash still
+      // matches what was proposed, claim atomically, then mint the standard
+      // hash-bound single-use 15-minute approval.
+      let payload;
+      try { payload = JSON.parse(row.payload_json); }
+      catch { return json({ error: { code: "proposal_corrupt",
+        message: "stored proposal payload is corrupt; reject it and re-propose", retryable: false } }, 422); }
+      const hash = await sha256(canonicalStringify({ tool: row.tool, payload }));
+      if (hash !== row.payload_hash)
+        return json({ error: { code: "proposal_hash_mismatch",
+          message: "stored payload does not match its proposal hash; refusing to approve", retryable: false } }, 422);
+      let validated;
+      try { validated = await validateWriteArgs(env, row.tool, payload, { mint: true }); }
+      catch (e) { return json({ error: { code: e.code || "invalid_argument",
+        message: `proposal no longer validates: ${e.message}`, retryable: false } }, 422); }
+      const approvalId = crypto.randomUUID();
+      const won = await claimProposalDecision(env, proposalId,
+        { status: "approved", approvalId, note: typeof body?.note === "string" ? body.note : null });
+      if (!won) return json({ error: { code: "proposal_already_decided",
+        message: "proposal was decided concurrently", retryable: false } }, 409);
+      // Mint with the claimed approval id so proposal <-> approval are linked.
       await env.DB.prepare("INSERT INTO gbp_approvals(id,payload_hash,expires_at) VALUES(?,?,?)")
-        .bind(id, await sha256(canonical), new Date(Date.now() + 15 * 60e3).toISOString()).run();
-      await audit(env, payload.client_id, "approval_created", tool);
-      const target = payload.account_location || payload.location || payload.post_name || payload.media_name || payload.account || null;
-      const preview = approvalPreview(tool, payload);
-      // executed_payload = what actually runs after deterministic normalization
-      // (media defaults/truncation, update_post default mask), so preview and
-      // execution can never silently disagree.
-      const executed_payload = { ...payload,
-        ...(validated.mediaNorm ? { media: validated.mediaNorm } : {}),
-        ...(tool === "gbp_update_post" ? { update_mask: payload.update_mask || "summary" } : {}) };
-      const binding = validated.binding;
-      const warnings = binding.mode === "legacy_unbound"
-        ? [`WARNING: client ${payload.client_id} has no location allowlist (legacy unbound) — verify ${target} belongs to this client, then set one via POST /client-bindings.`]
-        : [];
-      return json({ approval_id: id, expires_in_minutes: 15, tool, client_id: payload.client_id,
-        client_label: binding.label, target, preview,
-        payload, canonical_payload: canonical, executed_payload,
-        binding: { mode: binding.mode, allowed_resources: binding.allowed, matched: binding.matched },
-        warnings,
-        summary: `${tool} for client ${payload.client_id}${binding.label ? ` (${binding.label})` : ""}${target ? ` on ${target}` : ""}: ${preview} — verify this is the intended business + exact content (full payload below) before the agent executes.` }); }
+        .bind(approvalId, hash, new Date(Date.now() + 15 * 60e3).toISOString()).run();
+      await audit(env, row.client_id, "approval_created", row.tool);
+      await audit(env, row.client_id, "proposal_approved", `${row.tool} ${proposalId}`);
+      const minted = await mintApproval(env, row.tool, payload, validated, approvalId);
+      return json({ proposal_id: proposalId, status: "approved", ...minted,
+        note: "Approved. Give approval_id to the agent; it executes this exact payload once, within 15 minutes." }); }
+    if (disconnectPath) {
+      // Human lane: the approval bearer itself is the human decision, so no
+      // separate approval_id is needed here (the MCP-tool path is approval-
+      // gated via gbp_disconnect_client for agent-executed disconnects).
+      const gate = rateGate(limiters.approvals, req) || authGate(req, env, "approval");
+      if (gate) return gate;
+      const clientId = disconnectPath[1];
+      if (clientId === "demo")
+        return json({ error: { code: "invalid_argument", message: "demo client cannot be disconnected", retryable: false } }, 400);
+      const body = await readJsonBody(req, 16384).catch(e => {
+        if (e.code === "invalid_json") return {}; throw e; });
+      try { return json(await disconnectClient(env, clientId, body?.reason)); }
+      catch (e) { return json({ error: { code: e.code || "internal", message: e.message, retryable: false } },
+        e.code === "unknown_client" ? 404 : 500); } }
     if (path === "/mcp") { // MCP Streamable HTTP (JSON-RPC)
       const gate = rateGate(limiters.mcp, req) || authGate(req, env, "mcp");
       if (gate) return gate;
@@ -900,7 +1107,7 @@ export default {
     const gate = authGate(req, env, "mcp");
     if (gate) return gate;
     return json({ service: "gbp-api", app: APP_NAME, version: VERSION,
-      endpoints: ["/health", "/demo", "/dashboard", "/docs", "/openapi.json", "/gbp", "/gbp/privacy", "/connect", "/oauth/callback", "/mcp", "/approvals", "/connect-link", "/client-bindings", "/pubsub"] });
+      endpoints: ["/health", "/demo", "/dashboard", "/docs", "/openapi.json", "/gbp", "/gbp/privacy", "/connect", "/oauth/callback", "/mcp", "/approvals", "/connect-link", "/client-bindings", "/proposals", "/proposals/{id}/approve", "/proposals/{id}/reject", "/clients/{id}/disconnect", "/pubsub"] });
   } catch (e) {
     if (e.code === "payload_too_large" || e.code === "invalid_json")
       return json({ error: { code: e.code, message: e.message, retryable: false } }, e.code === "payload_too_large" ? 413 : 400);
