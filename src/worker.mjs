@@ -10,6 +10,11 @@
 //   read-only live dashboard at /app; MUST differ from MCP + approval tokens).
 //   CRON_BEARER_TOKEN (optional, >=32 chars, distinct from every other token;
 //   enables POST /internal/cron/run-scheduled for external schedulers).
+//   Commercial tenancy/billing (optional, gated OFF by default):
+//   TENANCY_ENABLED="true" + draft migration 0011 enables tenant sessions;
+//   BILLING_WEBHOOKS_ENABLED="true" + PADDLE_WEBHOOK_SECRET /
+//   RAZORPAY_WEBHOOK_SECRET (distinct from every lane above) enables the
+//   webhook receivers. No provider API keys are used by this Worker.
 //   Bindings: DB (D1). Cron publishes approved scheduled posts.
 import { makeClient, refreshAccessToken, summarizeReviews, compactReview, replyGuardrails, SCOPE,
   PERFORMANCE_METRICS, normalizePerformance, normalizeKeywords } from "./gbp.mjs";
@@ -26,6 +31,9 @@ import { landingHtml } from "./landing.mjs";
 import { startHtml } from "./start.mjs";
 import { privacyHtml, termsHtml, robotsTxt, sitemapXml, FAVICON_SVG } from "./legal.mjs";
 import { handleDashboardRoute } from "./dashboard-api.mjs";
+import { handleTenantRoute, handleBillingWebhookRoute } from "./tenant-api.mjs";
+import { tenancyEnabled } from "./tenancy.mjs";
+import { billingWebhooksEnabled } from "./billing.mjs";
 import { insertProposal, getProposal, listProposals, claimProposalDecision, proposalFloodCheck, MAX_PENDING_PER_CLIENT,
   publicProposal, proposalStatus, PROPOSAL_STATUSES, getConnectionEpoch, assertProposalCurrentEpoch,
   insertApprovalRecord, consumeApprovalRecord, epochMigrationRequiredError } from "./proposals.mjs";
@@ -1001,6 +1009,97 @@ async function runCronJobs(env, source) { // shared by scheduled() + external tr
   return counts;
 }
 
+// Decide one proposal (approve mints the hash-bound single-use approval;
+// reject grants nothing). Shared by the operator approval lane
+// (POST /proposals/{id}/approve|reject, approval bearer) and the tenant
+// lane (POST /api/tenant/proposals/{id}/approve|reject, tenant session +
+// role + entitlement + org ownership checked by tenant-api.mjs first), so
+// approval semantics cannot drift between lanes. Returns {status, body}.
+async function decideProposal(env, proposalId, action, body = {}, actor = null) {
+  const reply = (b, status = 200) => ({ status, body: b });
+  const actorTag = actor?.type === "tenant"
+    ? ` by tenant user ${actor.userId} org ${actor.orgId}` : " by operator";
+  let row;
+  try { row = await getProposal(env, proposalId); }
+  catch (e) { return reply({ error: { code: e.code || "internal", message: e.message, retryable: false } },
+    e.code === "migration_required" ? 503 : 500); }
+  if (!row)
+    return reply({ error: { code: "unknown_proposal", message: `unknown proposal ${proposalId}`, retryable: false } }, 404);
+  const effective = proposalStatus(row);
+  if (effective !== "pending")
+    return reply({ error: { code: effective === "expired" ? "proposal_expired" : "proposal_already_decided",
+      message: `proposal is ${effective}; only a pending, unexpired proposal can be decided`, retryable: false },
+      proposal: publicProposal(row) }, 409);
+  if (action === "reject") {
+    const won = await claimProposalDecision(env, proposalId,
+      { status: "rejected", note: typeof body?.note === "string" ? body.note : null });
+    if (!won) return reply({ error: { code: "proposal_already_decided",
+      message: "proposal was decided concurrently", retryable: false } }, 409);
+    await audit(env, row.client_id, "proposal_rejected", `${row.tool} ${proposalId}${actorTag}`);
+    return reply({ proposal_id: proposalId, status: "rejected", tool: row.tool,
+      client_id: row.client_id, note: "Rejected. Nothing was approved or executed." }); }
+  // Approve: re-validate the exact stored payload (client may have been
+  // disconnected / binding changed since proposal), verify the hash still
+  // matches what was proposed, claim atomically, then mint the standard
+  // hash-bound single-use 15-minute approval.
+  let payload;
+  try { payload = JSON.parse(row.payload_json); }
+  catch { return reply({ error: { code: "proposal_corrupt",
+    message: "stored proposal payload is corrupt; reject it and re-propose", retryable: false } }, 422); }
+  const hash = await sha256(canonicalStringify({ tool: row.tool, payload }));
+  if (hash !== row.payload_hash)
+    return reply({ error: { code: "proposal_hash_mismatch",
+      message: "stored payload does not match its proposal hash; refusing to approve", retryable: false } }, 422);
+  // Epoch gate (migration 0007): a proposal minted under a previous
+  // connection can never be approved — reject it and re-propose. The
+  // atomic claim below re-checks in the same UPDATE (authoritative).
+  let currentEpoch;
+  try { currentEpoch = await getConnectionEpoch(env, row.client_id); }
+  catch (e) { return reply({ error: { code: e.code || "internal", message: e.message, retryable: false } },
+    e.code === "migration_required" ? 503 : 500); }
+  if (!currentEpoch || currentEpoch.revoked || currentEpoch.epoch === null)
+    return reply({ error: { code: "connection_epoch_stale",
+      message: "client is disconnected or has no valid connection epoch; reject this proposal and re-propose after reconnect", retryable: false },
+      proposal: publicProposal(row) }, 409);
+  try { assertProposalCurrentEpoch(row, currentEpoch.epoch); }
+  catch (e) { return reply({ error: { code: "connection_epoch_stale", message: e.message, retryable: false },
+    proposal: publicProposal(row) }, 409); }
+  let validated;
+  try { validated = await validateWriteArgs(env, row.tool, payload, { mint: true }); }
+  catch (e) { return reply({ error: { code: e.code || "invalid_argument",
+    message: `proposal no longer validates: ${e.message}`, retryable: false } },
+    e.code === "migration_required" ? 503 : e.code === "connection_epoch_stale" ? 409 : 422); }
+  const approvalId = crypto.randomUUID();
+  let won;
+  try { won = await claimProposalDecision(env, proposalId,
+    { status: "approved", approvalId, requireCurrentEpoch: true,
+      note: typeof body?.note === "string" ? body.note : null }); }
+  catch (e) { return reply({ error: { code: e.code || "internal", message: e.message, retryable: false } },
+    e.code === "migration_required" ? 503 : 500); }
+  if (!won) {
+    // Still pending => the epoch moved under us; decided => concurrent decision.
+    let still = null;
+    try { still = await getProposal(env, proposalId); } catch { /* fall through */ }
+    if (still && proposalStatus(still) === "pending")
+      return reply({ error: { code: "connection_epoch_stale",
+        message: "connection changed while approving; reject this proposal and re-propose under the current connection", retryable: false },
+        proposal: publicProposal(still) }, 409);
+    return reply({ error: { code: "proposal_already_decided",
+      message: "proposal was decided concurrently", retryable: false } }, 409); }
+  // Mint with the claimed approval id so proposal <-> approval are linked,
+  // stamped with the validated current epoch (consume re-checks atomically).
+  try { await insertApprovalRecord(env, { id: approvalId, payloadHash: hash,
+    expiresAt: new Date(Date.now() + 15 * 60e3).toISOString(),
+    clientId: row.client_id, connectionEpoch: validated.connectionEpoch }); }
+  catch (e) { return reply({ error: { code: e.code || "internal", message: e.message, retryable: false } },
+    e.code === "migration_required" ? 503 : e.code === "connection_epoch_stale" ? 409 : 500); }
+  await audit(env, row.client_id, "approval_created", row.tool);
+  await audit(env, row.client_id, "proposal_approved", `${row.tool} ${proposalId}${actorTag}`);
+  const minted = await mintApproval(env, row.tool, payload, validated, approvalId);
+  return reply({ proposal_id: proposalId, status: "approved", ...minted,
+    note: "Approved. Give approval_id to the agent; it executes this exact payload once, within 15 minutes." });
+}
+
 export default {
   async scheduled(event, env, ctx) { // cron: publish due approved scheduled posts + housekeeping
     ctx.waitUntil(runCronJobs(env, "scheduled")); },
@@ -1042,6 +1141,14 @@ export default {
       { deriveBits, audit: (c, t, d) => audit(env, c, t, d), limiters,
         clientIp, now: () => Date.now() });
     if (oauthRes) return oauthRes;
+    // Tenant dashboard/approvals + billing webhooks: gated off by default
+    // (TENANCY_ENABLED / BILLING_WEBHOOKS_ENABLED); operator bearers are
+    // never tenant credentials (tenant-api.mjs). decideProposal is shared
+    // with the operator approval lane below.
+    const tenantRes = await handleTenantRoute(req, env, { decideProposal, audit });
+    if (tenantRes) return tenantRes;
+    const billingRes = await handleBillingWebhookRoute(req, env, { audit });
+    if (billingRes) return billingRes;
     if (path === "/scoped-tokens" || path.startsWith("/scoped-tokens/")) {
       // Issuance/list/revoke: GLOBAL approval bearer only (never scoped/oauth).
       const gate = rateGate(limiters.approvals, req) || authGate(req, env, "approval");
@@ -1326,7 +1433,8 @@ export default {
     if (path === "/openapi.json") return json(openApiJson(TOOLS));
     if (path === "/health") { const lastCron = await lastCronRunAt(env);
       return json({ ok: true, service: "gbp-api", app: APP_NAME, version: VERSION, oauth_configured: oauthConfigured(env),
-        cron_configured: cronTokenConfigured(env), last_cron_run_at: lastCron, cron_stale: cronStale(lastCron),
+        cron_configured: cronTokenConfigured(env), tenancy_enabled: tenancyEnabled(env),
+        billing_webhooks_enabled: billingWebhooksEnabled(env), last_cron_run_at: lastCron, cron_stale: cronStale(lastCron),
         time: new Date().toISOString() }); }
     // Canonical legal pages (exact OAuth consent-screen URLs). Legacy
     // /gbp + /gbp/privacy redirect so there is one homepage/privacy URL.
@@ -1393,85 +1501,9 @@ export default {
       const [, proposalId, action] = proposalAction;
       const body = await readJsonBody(req, 16384).catch(e => {
         if (e.code === "invalid_json") return {}; throw e; });
-      let row;
-      try { row = await getProposal(env, proposalId); }
-      catch (e) { return json({ error: { code: e.code || "internal", message: e.message, retryable: false } },
-        e.code === "migration_required" ? 503 : 500); }
-      if (!row)
-        return json({ error: { code: "unknown_proposal", message: `unknown proposal ${proposalId}`, retryable: false } }, 404);
-      const effective = proposalStatus(row);
-      if (effective !== "pending")
-        return json({ error: { code: effective === "expired" ? "proposal_expired" : "proposal_already_decided",
-          message: `proposal is ${effective}; only a pending, unexpired proposal can be decided`, retryable: false },
-          proposal: publicProposal(row) }, 409);
-      if (action === "reject") {
-        const won = await claimProposalDecision(env, proposalId,
-          { status: "rejected", note: typeof body?.note === "string" ? body.note : null });
-        if (!won) return json({ error: { code: "proposal_already_decided",
-          message: "proposal was decided concurrently", retryable: false } }, 409);
-        await audit(env, row.client_id, "proposal_rejected", `${row.tool} ${proposalId}`);
-        return json({ proposal_id: proposalId, status: "rejected", tool: row.tool,
-          client_id: row.client_id, note: "Rejected. Nothing was approved or executed." }); }
-      // Approve: re-validate the exact stored payload (client may have been
-      // disconnected / binding changed since proposal), verify the hash still
-      // matches what was proposed, claim atomically, then mint the standard
-      // hash-bound single-use 15-minute approval.
-      let payload;
-      try { payload = JSON.parse(row.payload_json); }
-      catch { return json({ error: { code: "proposal_corrupt",
-        message: "stored proposal payload is corrupt; reject it and re-propose", retryable: false } }, 422); }
-      const hash = await sha256(canonicalStringify({ tool: row.tool, payload }));
-      if (hash !== row.payload_hash)
-        return json({ error: { code: "proposal_hash_mismatch",
-          message: "stored payload does not match its proposal hash; refusing to approve", retryable: false } }, 422);
-      // Epoch gate (migration 0007): a proposal minted under a previous
-      // connection can never be approved — reject it and re-propose. The
-      // atomic claim below re-checks in the same UPDATE (authoritative).
-      let currentEpoch;
-      try { currentEpoch = await getConnectionEpoch(env, row.client_id); }
-      catch (e) { return json({ error: { code: e.code || "internal", message: e.message, retryable: false } },
-        e.code === "migration_required" ? 503 : 500); }
-      if (!currentEpoch || currentEpoch.revoked || currentEpoch.epoch === null)
-        return json({ error: { code: "connection_epoch_stale",
-          message: "client is disconnected or has no valid connection epoch; reject this proposal and re-propose after reconnect", retryable: false },
-          proposal: publicProposal(row) }, 409);
-      try { assertProposalCurrentEpoch(row, currentEpoch.epoch); }
-      catch (e) { return json({ error: { code: "connection_epoch_stale", message: e.message, retryable: false },
-        proposal: publicProposal(row) }, 409); }
-      let validated;
-      try { validated = await validateWriteArgs(env, row.tool, payload, { mint: true }); }
-      catch (e) { return json({ error: { code: e.code || "invalid_argument",
-        message: `proposal no longer validates: ${e.message}`, retryable: false } },
-        e.code === "migration_required" ? 503 : e.code === "connection_epoch_stale" ? 409 : 422); }
-      const approvalId = crypto.randomUUID();
-      let won;
-      try { won = await claimProposalDecision(env, proposalId,
-        { status: "approved", approvalId, requireCurrentEpoch: true,
-          note: typeof body?.note === "string" ? body.note : null }); }
-      catch (e) { return json({ error: { code: e.code || "internal", message: e.message, retryable: false } },
-        e.code === "migration_required" ? 503 : 500); }
-      if (!won) {
-        // Still pending => the epoch moved under us; decided => concurrent decision.
-        let still = null;
-        try { still = await getProposal(env, proposalId); } catch { /* fall through */ }
-        if (still && proposalStatus(still) === "pending")
-          return json({ error: { code: "connection_epoch_stale",
-            message: "connection changed while approving; reject this proposal and re-propose under the current connection", retryable: false },
-            proposal: publicProposal(still) }, 409);
-        return json({ error: { code: "proposal_already_decided",
-          message: "proposal was decided concurrently", retryable: false } }, 409); }
-      // Mint with the claimed approval id so proposal <-> approval are linked,
-      // stamped with the validated current epoch (consume re-checks atomically).
-      try { await insertApprovalRecord(env, { id: approvalId, payloadHash: hash,
-        expiresAt: new Date(Date.now() + 15 * 60e3).toISOString(),
-        clientId: row.client_id, connectionEpoch: validated.connectionEpoch }); }
-      catch (e) { return json({ error: { code: e.code || "internal", message: e.message, retryable: false } },
-        e.code === "migration_required" ? 503 : e.code === "connection_epoch_stale" ? 409 : 500); }
-      await audit(env, row.client_id, "approval_created", row.tool);
-      await audit(env, row.client_id, "proposal_approved", `${row.tool} ${proposalId}`);
-      const minted = await mintApproval(env, row.tool, payload, validated, approvalId);
-      return json({ proposal_id: proposalId, status: "approved", ...minted,
-        note: "Approved. Give approval_id to the agent; it executes this exact payload once, within 15 minutes." }); }
+      const result = await decideProposal(env, proposalId, action, body,
+        { type: "operator" });
+      return json(result.body, result.status); }
     if (disconnectPath) {
       // Human lane: the approval bearer itself is the human decision, so no
       // separate approval_id is needed here (the MCP-tool path is approval-
@@ -1575,7 +1607,7 @@ export default {
     const gate = authGate(req, env, "mcp");
     if (gate) return gate;
     return json({ service: "gbp-api", app: APP_NAME, version: VERSION,
-      endpoints: ["/", "/start", "/pricing", "/login", "/health", "/demo", "/dashboard", "/docs", "/openapi.json", "/privacy", "/terms", "/robots.txt", "/sitemap.xml", "/connect", "/oauth/callback", "/mcp", "/approvals", "/connect-link", "/client-bindings", "/proposals", "/proposals/{id}/approve", "/proposals/{id}/reject", "/clients/{id}/disconnect", "/pubsub", "/scoped-tokens", "/internal/cron/run-scheduled", "/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-authorization-server", "/oauth/register", "/oauth/authorize", "/oauth/token", "/oauth/revoke"] });
+      endpoints: ["/", "/start", "/pricing", "/login", "/health", "/demo", "/dashboard", "/docs", "/openapi.json", "/privacy", "/terms", "/robots.txt", "/sitemap.xml", "/connect", "/oauth/callback", "/mcp", "/approvals", "/connect-link", "/client-bindings", "/proposals", "/proposals/{id}/approve", "/proposals/{id}/reject", "/clients/{id}/disconnect", "/pubsub", "/scoped-tokens", "/internal/cron/run-scheduled", "/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-authorization-server", "/oauth/register", "/oauth/authorize", "/oauth/token", "/oauth/revoke", "/api/tenant/me", "/api/tenant/clients", "/api/tenant/approvals", "/api/tenant/proposals/{id}/approve", "/api/tenant/proposals/{id}/reject", "/webhooks/paddle", "/webhooks/razorpay"] });
   } catch (e) {
     if (e.code === "payload_too_large" || e.code === "invalid_json")
       return json({ error: { code: e.code, message: e.message, retryable: false } }, e.code === "payload_too_large" ? 413 : 400);

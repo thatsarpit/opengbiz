@@ -113,7 +113,11 @@ npx wrangler d1 migrations list <db> --remote
 | `0009_scoped_tokens.sql` | per-client scoped MCP tokens (hashed) | Yes (`IF NOT EXISTS`) |
 | `0010_epoch_pubsub_snapshots.sql` | scheduled-post epoch, Pub/Sub composite dedupe, report snapshots | **No — exactly once** (`ALTER TABLE`s; legacy queued posts fail closed and are cancelled by cron — re-queue after applying) |
 
-Apply migrations in filename order `0001` → `0010`; `0003`, `0005`,
+Apply migrations in filename order `0001` → `0010`;
+`migrations-draft/0011_tenancy_billing.sql` is a reviewed-design draft for
+commercial tenancy/billing: it is **not** applied by `migrations apply`,
+must not be run by hand, and is promoted into `migrations/` only in the
+change that enables tenancy (docs/multi-tenancy.md launch gates). `0003`, `0005`,
 `0007` and `0010` are run-once (tracked migrations handle this — never re-run them by
 hand). Never edit or rename a migration that has been applied anywhere —
 tracking is by file name. The Worker degrades honestly pre-`0006`: proposal
@@ -180,6 +184,12 @@ in the dashboard: Worker → Settings → Variables and Secrets → Add → type
 | `OAUTH_OPERATOR_TOKEN` | Secret | Optional | Enables the OAuth 2.1 AS for MCP clients (docs/oauth.md). ≥32 chars, distinct from MCP/approval/dashboard tokens, requires `CANONICAL_ORIGIN` + migration `0008`. Consent + admin credential; never give it to an agent. |
 | `PUBSUB_EXPECTED_SUBSCRIPTION` | Var | Optional | When set, `/pubsub` ack-drops deliveries whose subscription differs. |
 | `CRON_BEARER_TOKEN` | Secret | Optional | Enables `POST /internal/cron/run-scheduled` for external schedulers (no free Cloudflare cron slot). ≥32 chars, **distinct from MCP/approval/dashboard/OAuth-operator/PubSub tokens**; unset/short/reused ⇒ 503. Header-only (`Authorization: Bearer …`); a `?token=` value is rejected. It can only trigger due approved posts + housekeeping. `/health` reports `cron_configured`, `last_cron_run_at`, `cron_stale`. See docs/cron-scheduler.md. |
+| `TENANCY_ENABLED` | Var | Optional | Exactly `true` enables the tenant API (docs/multi-tenancy.md). **Leave unset/false** until the draft migration in `migrations-draft/` is reviewed, promoted and applied and the launch gates there are met; tenant routes answer 503 otherwise. |
+| `BILLING_WEBHOOKS_ENABLED` | Var | Optional | Exactly `true` (with tenancy) enables `POST /webhooks/paddle` + `POST /webhooks/razorpay` (docs/billing.md). No checkout or provider API keys are used by this Worker. |
+| `PADDLE_WEBHOOK_SECRET` | Secret | For Paddle webhooks | Paddle notification-destination secret; must differ from every operator lane token or the receiver stays disabled (503). |
+| `RAZORPAY_WEBHOOK_SECRET` | Secret | For Razorpay webhooks | Razorpay webhook secret (not the API key secret); must differ from every operator lane token or the receiver stays disabled (503). |
+| `PADDLE_PRICE_PLAN_MAP` | Var | For Paddle webhooks | JSON mapping Paddle price ids to internal plan ids, e.g. `{"pri_...":"solo"}`. Unmapped prices grant nothing. |
+| `RAZORPAY_PLAN_PLAN_MAP` | Var | For Razorpay webhooks | JSON mapping Razorpay plan ids to internal plan ids, e.g. `{"plan_...":"solo"}`. Unmapped plans grant nothing. |
 
 Rotation notes: rotating `MCP_BEARER_TOKEN`/`APPROVAL_BEARER_TOKEN` is a
 config change on the holder's side only. Rotating `PUBSUB_SECRET` means

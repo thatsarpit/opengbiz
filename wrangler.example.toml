@@ -84,3 +84,15 @@ migrations_dir = "migrations"
 #                           for external schedulers (docs/cron-scheduler.md)
 #   PUBSUB_EXPECTED_SUBSCRIPTION optional var; when set, /pubsub drops
 #                           deliveries from any other subscription
+#   TENANCY_ENABLED         optional var; exactly "true" enables the tenant
+#                           API (docs/multi-tenancy.md). Leave unset/false
+#                           until the draft migration is reviewed/applied
+#                           and the launch gates there are met
+#   BILLING_WEBHOOKS_ENABLED optional var; exactly "true" (with tenancy)
+#                           enables /webhooks/paddle + /webhooks/razorpay
+#   PADDLE_WEBHOOK_SECRET   optional secret; Paddle notification-destination
+#                           secret, distinct from every lane above
+#   RAZORPAY_WEBHOOK_SECRET optional secret; Razorpay webhook secret (not
+#                           the API key secret), distinct from every lane
+#   PADDLE_PRICE_PLAN_MAP   optional var; JSON {"pri_...":"solo",...}
+#   RAZORPAY_PLAN_PLAN_MAP  optional var; JSON {"plan_...":"solo",...}

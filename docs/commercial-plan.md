@@ -85,10 +85,15 @@ profile health, first drafts) → dashboard.
 
 `/start` stores nothing; it prepares a WhatsApp message locally. Full
 multi-tenant self-serve signup (user/org/membership/plan tables, tenant-
-scoped dashboard and approvals, durable rate limits) is designed but gated:
-public signup waits for Google verification, real privacy/terms/support
-contacts, and tenant-isolation tests. A closed allowlisted pilot can run
-before that. Current operator-bearer model must never be exposed to tenants.
+scoped dashboard and approvals) now has a gated-off foundation in code
+(`src/tenancy.mjs`, `src/tenant-api.mjs`, draft migration in
+`migrations-draft/` — not applied, not deployed; see
+[multi-tenancy.md](multi-tenancy.md)). Durable rate limits and the login
+flow are not built. Public signup still waits for Google verification,
+real privacy/terms/support contacts, and the launch gates there. A closed
+allowlisted pilot can run before that. Current operator-bearer model must
+never be exposed to tenants — tenant routes reject operator bearers
+explicitly.
 
 ## Payments
 
@@ -96,6 +101,10 @@ before that. Current operator-bearer model must never be exposed to tenants.
   VAT/sales tax; avoid sub-$10 transactions). Dodo Payments as backup —
   get the rate in writing.
 - India: Razorpay for INR/UPI (about 2% domestic; subscriptions extra).
+- Webhook/entitlement layer for both is implemented and gated off
+  (`src/billing.mjs`, [billing.md](billing.md)): signature verification,
+  checkout-intent linkage, idempotent event ledger, entitlement state
+  machine. No live keys, no checkout creation, no provider API calls yet.
 - Do not build on Lemon Squeezy: closed to new stores Nov 2026, processing
   stops Mar 2027. Stripe India is invite-only and not a merchant of record
   for an India seller.

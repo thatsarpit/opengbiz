@@ -15,3 +15,5 @@ Start with the [README](../README.md) for the 5-minute demo. Worked examples
 
 - [Commercial plan](commercial-plan.md) — hosted pricing, funnel, payments, launch gates.
 - [Architecture](architecture.md) — platform design, threat model, rate limiting, onboarding, launch gates.
+- [Multi-tenancy](multi-tenancy.md) — org/user/role/plan design, tenant sessions, isolation invariants, launch gates (gated off, not deployed).
+- [Billing](billing.md) — Paddle/Razorpay webhook + entitlement design, idempotency, reconciliation (no live keys, checkout not built).

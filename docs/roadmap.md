@@ -25,7 +25,9 @@ API/quota or permission, not effort.
 | Dashboard screenshot | Done — real demo-UI capture in `assets/` (desktop, sample data labelled) |
 | Q&A | Blocked: no Q&A tool/API quota in current Google access — not faked |
 | CI workflow on main | Blocked: GitHub App lacks workflows permission; badge removed until it runs |
-| Per-approver identity | Planned (approval is one human-held bearer today) |
+| Per-approver identity | Planned for operator lane (one human-held bearer today); tenant approvers are identified in audit once tenancy is enabled |
+| Multi-tenancy (org/user/role/plan, tenant dashboard/approvals) | Foundation in code, gated OFF, migration draft not applied — see docs/multi-tenancy.md launch gates |
+| Billing (Paddle/Razorpay webhooks + entitlements) | Webhook layer in code, gated OFF, no live keys/checkout — see docs/billing.md |
 | New-review alerts | Planned (events stored; no sender in core) |
 
 Not planned: fake/gated reviews, WhatsApp report sending, per-location

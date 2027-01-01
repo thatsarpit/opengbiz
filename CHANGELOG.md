@@ -6,15 +6,21 @@ semantic versioning. A code release is not a deployment: upgrading a live
 Worker additionally requires the pre-deploy gate in `DEPLOY.md` (migrations
 first, secrets as Secret bindings, distinct approval token).
 
-## [2.19.0] — 2027-01-02
+## [Unreleased]
 
 ### Added
-- Dashboard Posts operator: `GET /api/dashboard/clients/{id}/posts`
-  (binding-enforced, audited) surfacing scheduled + published posts merged,
-  with filter/topic/search/sort, counts, due/failed states and a
-  grouped-by-date calendar list. Read-only; writes stay approval-gated.
-- Approval queue status tabs (pending/approved/rejected/expired/all) and
-  audit-log load-more + tool filter.
+- Commercial tenancy/billing foundation, **gated off by default and not
+  deployed**: org/user/membership/role/plan model with entitlement modes
+  (full/grace/read-only/blocked), DB tenant sessions (operator bearers
+  explicitly rejected as tenant credentials), org-scoped dashboard/
+  approvals API delegating to the same proposal-decision path as the
+  operator lane, and Paddle/Razorpay webhook receivers (raw-body signature
+  verification, checkout-intent linkage, idempotent event ledger,
+  out-of-order/terminal guards) applying entitlements. Schema is a draft
+  in `migrations-draft/0011_tenancy_billing.sql`, deliberately outside
+  `migrations/` so it cannot be applied by accident. No live keys, no
+  checkout creation, no provider API calls. Design + launch gates:
+  `docs/multi-tenancy.md`, `docs/billing.md`.
 
 ## [2.18.0] — 2027-01-02
 

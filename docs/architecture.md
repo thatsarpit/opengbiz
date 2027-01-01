@@ -127,7 +127,7 @@ from `Content-Length` before reading; streaming caps are queued work.
 | Google token theft from DB | AES-GCM at rest, key as Secret binding | KMS envelope encryption at scale |
 | Quota exhaustion (Google/AI) | preview caps (3 drafts), per-tenant limits, proposal flood caps | per-plan AI budget meters |
 | Insider/operator error | lane separation, audit log 90d, rollback versions | two-person rule for secret rotation |
-| Tenant model absent (today: single-operator) | scoped tokens, exact bindings, epoch | **P0**: org/roles, tenant_id everywhere, IDOR test matrix, mandatory binding (NULL = deny hosted) |
+| Cross-tenant leak via new tenant surface | org/roles + org_id SQL predicates + 404 semantics in code, gated OFF, migration draft unapplied (docs/multi-tenancy.md) | **P0 before enabling**: apply draft, IDOR test matrix vs staging, mandatory binding (NULL = deny hosted) |
 | Master key compromise | AES-GCM, HKDF subkeys, AAD=client_id | **P0**: envelope encryption per tenant, key versioning/rotation |
 | Duplicate Google post on ambiguous timeout | atomic claims, dedupe | reconcile-by-listing; approval consumed after write or re-issuable |
 | Noisy tenant burns shared Google quota | per-tenant limits, proposal caps | Queues + per-tenant concurrency + quota budgeter |
@@ -166,7 +166,11 @@ review text beyond ids.
 
 ## 10. Billing entitlements
 
-Plans in one source of truth (`src/config.mjs` PLANS). Paddle is merchant
+Plans in one source of truth (`src/config.mjs` PLANS; entitlement limits
+derive from it in `src/tenancy.mjs`). Webhook/entitlement layer is
+implemented gated-off in `src/billing.mjs` — see [billing.md](billing.md)
+for signature, checkout-intent linkage, idempotency and reconciliation.
+Paddle is merchant
 of record internationally (tax handled); Razorpay for India INR/UPI.
 INR pricing locked to India billing country at checkout (PPP
 anti-arbitrage). Past-due: 7-day grace, publishing paused, drafts

@@ -36,6 +36,8 @@ export const RATE_POLICIES = Object.freeze({
   connect:        { limit: 30,  windowMs: 60e3,      dims: ["ip", "tenant"],    failMode: "closed" },
   pubsub:         { limit: 120, windowMs: 60e3,      dims: ["ip"],              failMode: "open" },
   webhook:        { limit: 120, windowMs: 60e3,      dims: ["ip", "principal"], failMode: "open" },
+  tenant_read:    { limit: 300, windowMs: 60e3,      dims: ["ip", "principal", "tenant"], failMode: "open" },
+  tenant_decide:  { limit: 30,  windowMs: 60e3,      dims: ["ip", "principal", "tenant"], failMode: "closed" },
   checkout:       { limit: 10,  windowMs: 10 * 60e3, dims: ["ip", "tenant"],    failMode: "closed" },
   public_page:    { limit: 600, windowMs: 60e3,      dims: ["ip"],              failMode: "open" },
 });

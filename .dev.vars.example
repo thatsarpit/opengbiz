@@ -31,3 +31,14 @@ MCP_ALLOWED_ORIGINS=
 # Optional external-cron trigger token (>=32 chars, distinct from every other
 # token); enables POST /internal/cron/run-scheduled. Header-only, never ?token=.
 CRON_BEARER_TOKEN=
+# Commercial tenancy/billing (optional, gated OFF unless exactly "true";
+# requires the reviewed draft migration in migrations-draft/ — see
+# docs/multi-tenancy.md and docs/billing.md). Webhook secrets must differ
+# from every operator lane token above. Price/plan maps are non-secret JSON
+# mapping provider price/plan ids to internal plan ids. No live keys in git.
+TENANCY_ENABLED=false
+BILLING_WEBHOOKS_ENABLED=false
+PADDLE_WEBHOOK_SECRET=
+RAZORPAY_WEBHOOK_SECRET=
+PADDLE_PRICE_PLAN_MAP=
+RAZORPAY_PLAN_PLAN_MAP=
