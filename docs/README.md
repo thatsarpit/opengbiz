@@ -19,6 +19,11 @@ Start with the [README](../README.md) for the 5-minute demo. Worked examples
 - [Billing](billing.md) — Paddle/Razorpay webhook + entitlement design, idempotency, reconciliation (no live keys, checkout not built).
 - [Regional pricing + payments](payments-regional-pricing.md) — PPP bands, Razorpay/Paddle dual rail, geo pricing, entitlements.
 - [Legal research 2027-01-02](research/2027-01-02-legal.md) — Google/FTC/DPDP/GDPR/tax/WhatsApp gates, not legal advice.
+- [Portability research 2027-01-02](research/2027-01-02-portability.md) — competitor export teardown, switching-cost evidence, keep-as-proof verdict for settings portability.
+- [Dashboard features](dashboard-features.md) — feature matrix and honest status.
+- [WhatsApp approval](whatsapp-approval.md) — gated approval-surface design; reports never on WhatsApp.
+- [Agency white-label](agency-white-label.md) — hosted white-label spec (gated).
+- [MCP registry prep](mcp-registry.md) — registry submission prep and blockers.
 - [Inbuilt AI drafts](ai-draft.md) — Workers AI default, BYOK/MCP, guardrails, cost/reply.
 - [Review requests](review-requests.md) — compliant review link/QR/share kit, no gating or incentives.
 - [Benchmark SEO spec](research/2027-01-02-benchmark-seo-spec.md) — reply-rate pages, honest data tiers, publish gates (pages live in code at `/benchmarks/`).

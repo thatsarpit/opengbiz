@@ -591,7 +591,7 @@ var state = { clients: [], clientId: "", locations: [], location: null,
 // --- Local customisation (this browser only until tenant accounts ship) ---
 function lsGet(key, fallback) { try { var v = localStorage.getItem(key);
   return v ? JSON.parse(v) : fallback; } catch (e) { return fallback; } }
-function lsSet(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) {} }
+function lsSet(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); return true; } catch (e) { return false; } }
 var prefs = Object.assign({ theme: "system", density: "comfortable", accent: "neutral",
   default_filter: "all", default_sort: "priority", tone: "warm", language: "auto",
   brand_name: "", signoff: "", notify_new_review: true, notify_low_star: true,
@@ -1337,6 +1337,86 @@ function field(labelText, control) { var wrap = h("label", "field");
   wrap.appendChild(h("span", "small", labelText)); wrap.appendChild(control); return wrap; }
 function selectOf(options, value) { var sel = h("select", "input");
   options.forEach(function (o) { sel.appendChild(new Option(o[1], o[0])); }); sel.value = value; return sel; }
+
+// Strict client-side mirror of src/dashboard-prefs.mjs importSettingsBundle:
+// unknown keys dropped, caps enforced, dangerous keys rejected, rules must
+// point at an imported template. Imported settings can never auto-post.
+function cleanImportedSettings(data) {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+  var prefsIn, templatesIn, rulesIn, metaIn, dropped = 0;
+  if (data.format === "opengbiz-settings") {
+    if (!Number.isInteger(data.format_version) || data.format_version < 1 ||
+        data.format_version > 1) return null;
+    prefsIn = data.preferences; templatesIn = data.templates;
+    rulesIn = data.rules; metaIn = data.review_meta;
+  } else if ((data.prefs && typeof data.prefs === "object" && !Array.isArray(data.prefs)) ||
+      Array.isArray(data.templates)) {
+    prefsIn = data.prefs; templatesIn = data.templates; rulesIn = data.rules; metaIn = {};
+  } else return null;
+  function pick(v, allowed, fb) { return allowed.indexOf(v) >= 0 ? v : fb; }
+  function text(v, max) { return String(v === null || v === undefined ? "" : v)
+    .replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, max); }
+  var p = (prefsIn && typeof prefsIn === "object" && !Array.isArray(prefsIn)) ? prefsIn : {};
+  var preferences = {
+    theme: pick(p.theme, ["system", "light", "dark"], "system"),
+    density: pick(p.density, ["comfortable", "compact"], "comfortable"),
+    accent: pick(p.accent, ["neutral", "blue", "green", "amber"], "neutral"),
+    default_filter: pick(p.default_filter, ["all", "unreplied", "low", "replied"], "all"),
+    default_sort: pick(p.default_sort, ["priority", "newest", "oldest", "stars_desc", "stars_asc"], "priority"),
+    tone: pick(p.tone, ["warm", "professional", "playful"], "warm"),
+    language: pick(p.language, ["auto", "en", "hinglish", "hi"], "auto"),
+    brand_name: text(p.brand_name, 80), signoff: text(p.signoff, 80),
+    notify_new_review: p.notify_new_review !== false,
+    notify_low_star: p.notify_low_star !== false,
+    notify_weekly_report: p.notify_weekly_report !== false,
+    notify_channel: pick(p.notify_channel, ["email", "dashboard"], "email") };
+  var templates = [], ids = Object.create(null), guardrailHits = [];
+  (Array.isArray(templatesIn) ? templatesIn : []).forEach(function (t) {
+    if (!t || typeof t !== "object" || templates.length >= 100) { dropped++; return; }
+    var name = text(t.name, 60), body = String(t.body || "").trim().slice(0, 1000);
+    var id = text(t.id, 40) || name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    if (!name || !body || !id || ids[id]) { dropped++; return; }
+    ids[id] = true;
+    if (/https?:\/\/|www\.|[\w.+-]+@[\w-]+\.[\w.]+|#\w+|\b(discounts?|coupons?|free offer)\b|%\s*off\b/i.test(body) ||
+        /\b[\w-]+(\.[\w-]+)*\.(com|in|net|org|io|co|me|ly|site|shop|online|info|biz|app|link|xyz)\b/i.test(body))
+      guardrailHits.push(name);
+    templates.push({ id: id, name: name, body: body,
+      language: pick(t.language, ["auto", "en", "hinglish", "hi"], "auto"),
+      min_stars: Math.min(5, Math.max(1, Math.trunc(Number(t.min_stars)) || 1)),
+      max_stars: Math.min(5, Math.max(1, Math.trunc(Number(t.max_stars)) || 5)) });
+  });
+  var rules = [], seenRules = Object.create(null);
+  (Array.isArray(rulesIn) ? rulesIn : []).forEach(function (r) {
+    if (!r || typeof r !== "object" || rules.length >= 50 || !ids[text(r.template_id, 40)]) { dropped++; return; }
+    var min = Math.min(5, Math.max(1, Math.trunc(Number(r.min_stars)) || 1));
+    var rule = { min_stars: min,
+      max_stars: Math.min(5, Math.max(min, Math.trunc(Number(r.max_stars)) || 5)),
+      template_id: text(r.template_id, 40) };
+    var kw = text(r.keyword, 60).toLowerCase(); if (kw) rule.keyword = kw;
+    var key = JSON.stringify(rule);
+    if (seenRules[key]) { dropped++; return; }
+    seenRules[key] = true; rules.push(rule);
+  });
+  var review_meta = {};
+  if (metaIn && typeof metaIn === "object" && !Array.isArray(metaIn)) {
+    Object.keys(metaIn).forEach(function (k) {
+      var v = metaIn[k], key = text(k, 200);
+      if (!key || key === "__proto__" || key === "constructor" || key === "prototype" ||
+          Object.prototype.hasOwnProperty.call(review_meta, key) ||
+          !v || typeof v !== "object" || Array.isArray(v) ||
+          Object.keys(review_meta).length >= 500) { dropped++; return; }
+      var tags = [];
+      (Array.isArray(v.tags) ? v.tags : []).forEach(function (tag) {
+        var clean = text(tag, 32).toLowerCase();
+        if (clean && tags.indexOf(clean) < 0 && tags.length < 8) tags.push(clean); });
+      review_meta[key] = { tags: tags, assignee: text(v.assignee, 60),
+        note: text(v.note, 500),
+        status: pick(v.status, ["open", "in_progress", "waiting_customer", "resolved"], "open") };
+    });
+  }
+  return { preferences: preferences, templates: templates, rules: rules,
+    review_meta: review_meta, dropped: dropped, guardrail_hits: guardrailHits };
+}
 function renderSettings() {
   var el = body("settings"); if (!el) return; clear(el); setBusy("settings", false);
   var card = h("div", "card");
@@ -1370,10 +1450,56 @@ function renderSettings() {
     prefs.signoff = signoff.value.trim().slice(0, 80); savePrefs(); toast("Settings saved in this browser.");
     loadReviews(0, false); });
   row.appendChild(save);
-  var exp = h("button", "btn btn-outline", "Export preferences"); exp.type = "button";
-  exp.addEventListener("click", function () { download("opengbiz-preferences.json",
-    JSON.stringify({ prefs: prefs, templates: customTemplates, rules: draftRules }, null, 2), "application/json"); });
-  row.appendChild(exp); card.appendChild(row); el.appendChild(card);
+  var exp = h("button", "btn btn-outline", "Export settings (portable JSON)"); exp.type = "button";
+  exp.addEventListener("click", function () {
+    var clean = cleanImportedSettings({ format: "opengbiz-settings", format_version: 1,
+      preferences: prefs, templates: customTemplates, rules: draftRules,
+      review_meta: reviewMeta });
+    download("opengbiz-settings.json",
+      JSON.stringify({ format: "opengbiz-settings", format_version: 1,
+        exported_at: new Date().toISOString(), app: "OpenGBiz",
+        preferences: clean.preferences, templates: clean.templates,
+        rules: clean.rules, review_meta: clean.review_meta,
+        note: "Portable OpenGBiz settings. Importing never posts anything." }, null, 2),
+      "application/json");
+    toast("Settings exported. Your templates, voice and rules are yours to keep." +
+      (clean.dropped ? " " + clean.dropped + " invalid item(s) were left out." : "")); });
+  row.appendChild(exp);
+  var impLabel = h("label", "btn btn-outline", "Import settings");
+  var imp = h("input"); imp.type = "file"; imp.accept = "application/json,.json";
+  imp.setAttribute("aria-label", "Import OpenGBiz settings JSON");
+  imp.style.display = "none"; impLabel.appendChild(imp);
+  imp.addEventListener("change", function () {
+    var file = imp.files && imp.files[0]; imp.value = "";
+    if (!file) return;
+    if (file.size > 512 * 1024) { toast("Settings file is larger than 512 KB.", true); return; }
+    file.text().then(function (text) {
+      var parsed;
+      try { parsed = JSON.parse(text); } catch (e) { toast("That file is not valid JSON.", true); return; }
+      var clean = cleanImportedSettings(parsed);
+      if (!clean) { toast("Not an OpenGBiz settings file, or a newer format than this version supports.", true); return; }
+      var summary = "Replace settings in this browser with " + clean.templates.length +
+        " template(s), " + clean.rules.length + " auto-draft rule(s) and " +
+        Object.keys(clean.review_meta).length + " review workflow entries?\n" +
+        "Templates: " + (clean.templates.map(function (t) { return t.name; }).join(", ") || "none") + "\n" +
+        "Brand: " + (clean.preferences.brand_name || "(blank)") +
+        " · Sign-off: " + (clean.preferences.signoff || "(blank)") + "\n" +
+        (clean.guardrail_hits.length ? "WARNING: these templates contain links/offers and will be blocked by reply guardrails: " +
+          clean.guardrail_hits.join(", ") + "\n" : "") +
+        "Importing never posts anything.";
+      if (!window.confirm(summary)) return;
+      prefs = clean.preferences; customTemplates = clean.templates;
+      draftRules = clean.rules; reviewMeta = clean.review_meta;
+      var saved = lsSet("opengbiz-templates", customTemplates) &&
+        lsSet("opengbiz-draft-rules", draftRules) &&
+        lsSet("opengbiz-review-meta", reviewMeta);
+      savePrefs(); renderSettings(); renderTemplates();
+      if (!saved) { toast("Imported for this session, but browser storage is full — settings may not survive reload.", true); return; }
+      toast("Settings imported in this browser." +
+        (clean.dropped ? " " + clean.dropped + " invalid/duplicate item(s) were dropped." : ""));
+    }).catch(function () { toast("Could not read that file.", true); });
+  });
+  row.appendChild(impLabel); card.appendChild(row); el.appendChild(card);
 }
 function renderTemplates() {
   var el = body("templates"); if (!el) return; clear(el); setBusy("templates", false);

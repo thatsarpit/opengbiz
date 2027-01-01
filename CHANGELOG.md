@@ -6,6 +6,27 @@ semantic versioning. A code release is not a deployment: upgrading a live
 Worker additionally requires the pre-deploy gate in `DEPLOY.md` (migrations
 first, secrets as Secret bindings, distinct approval token).
 
+## [2.24.0] — 2027-01-02
+
+### Added
+- Portable settings bundle (no lock-in, proof not hero): versioned
+  `opengbiz-settings` JSON export/import for preferences, reply templates,
+  auto-draft rules and review workflow metadata
+  (`exportSettingsBundle`/`importSettingsBundle` in
+  `src/dashboard-prefs.mjs`, dashboard Settings export + import with a
+  confirm summary). Import is strict — 512 KB cap, template/rule/meta caps,
+  unknown keys dropped, `__proto__`-style keys rejected, rules pointing at
+  missing templates dropped, guardrail-tripping templates warned, legacy
+  pre-2.24 `{prefs,templates,rules}` exports recognised, merge mode in core
+  logic. Importing never posts: rules only choose a draft, exact-text human
+  approval still gates every write. Sample bundle:
+  `examples/settings-bundle.example.json`.
+- Research: `docs/research/2027-01-02-portability.md` — competitor export
+  teardown (review/contact CSV is table stakes; no rival documents
+  re-importable template/voice/rules export), switching-cost evidence,
+  GDPR Art. 20 vs DPDP (no portability right) notes, keep-as-proof verdict.
+  Landing cancel FAQ now states the portability fact plainly.
+
 ## [2.23.0] — 2027-01-02
 
 ### Added

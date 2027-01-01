@@ -1,0 +1,28 @@
+{
+  "format": "opengbiz-settings",
+  "format_version": 1,
+  "exported_at": "2027-01-02T00:00:00.000Z",
+  "app": "OpenGBiz",
+  "preferences": {
+    "theme": "system", "density": "comfortable", "accent": "neutral",
+    "default_filter": "all", "default_sort": "priority",
+    "tone": "warm", "language": "auto",
+    "brand_name": "Example Café", "signoff": "Team Example",
+    "notify_new_review": true, "notify_low_star": true,
+    "notify_weekly_report": true, "notify_channel": "email"
+  },
+  "templates": [
+    { "id": "food-thanks", "name": "Food thanks",
+      "body": "Thank you {name}! Glad the food landed at {business}. Hope to see you again soon.",
+      "language": "en", "min_stars": 4, "max_stars": 5 },
+    { "id": "sorry-fix", "name": "Sorry, we will fix it",
+      "body": "Sorry {name}, this is not the experience we want at {business}. Please tell us what went wrong so we can fix it.",
+      "language": "en", "min_stars": 1, "max_stars": 3 }
+  ],
+  "rules": [
+    { "min_stars": 1, "max_stars": 3, "template_id": "sorry-fix" },
+    { "min_stars": 4, "max_stars": 5, "keyword": "food", "template_id": "food-thanks" }
+  ],
+  "review_meta": {},
+  "note": "Portable OpenGBiz settings (fictional example). Importing never posts anything: auto-draft rules only choose a draft and a human approves exact text."
+}

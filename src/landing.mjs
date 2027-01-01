@@ -271,7 +271,7 @@ https://opengbiz.arpitbajpai.io/mcp
 <details class="reveal"><summary>I am not technical. Can I use this?</summary><p>Yes. Hosted means we run it and connect your profile with one Google Allow click; you approve drafts. WhatsApp us and we will walk you through it.</p></details>
 <details class="reveal"><summary>Can it get me more reviews or remove bad ones?</summary><p>No. We do not send review requests, buy reviews, gate unhappy customers or suppress anything.</p></details>
 <details class="reveal"><summary>Which countries and languages?</summary><p>Anywhere Google Business Profile works. Drafts in English, Hindi or Hinglish per business. USD internationally, INR in India.</p></details>
-<details class="reveal"><summary>What if I cancel?</summary><p>Your profile, reviews and replies are always yours. Same code is MIT open source — self-host anytime, no lock-in.</p></details>
+<details class="reveal"><summary>What if I cancel?</summary><p>Your profile, reviews and replies are always yours, and you can revoke our access in Google settings any time. Export your reply templates, tone settings and auto-draft rules as one versioned JSON file before you go — settings live in your browser, and the file imports straight back into OpenGBiz, hosted or self-hosted. Same code is MIT open source, no export fee, no lock-in.</p></details>
 <details class="reveal"><summary>Do you work with agencies?</summary><p>Yes — Agency covers up to 25 client locations in one approval queue. <a href="${WA_AGENCY}">Talk on WhatsApp</a>.</p></details>
 </section>
 

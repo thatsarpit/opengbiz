@@ -35,7 +35,7 @@ OpenGBiz includes them at Solo $12 / ₹499. White-label is the agency gate.
 | White-label: logo/domain/sender, client portal | Planned | Light (reports/portal) Agency; full custom domain later |
 | Audit log (redacted, cursor, filter) | Shipped | Per-approver identity planned |
 | Command palette Ctrl-K: sections/clients/actions/export | Shipped | Global review/post search planned |
-| Settings export/import preferences | Export shipped v2.17 | Import planned with validation |
+| Settings export/import preferences | Shipped v2.24 | Versioned portable JSON bundle (prefs, templates, rules, workflow metadata); strict import validation, legacy export recognised, merge mode in core logic; see `docs/research/2027-01-02-portability.md` |
 | Review requests: QR/short link/WhatsApp share | Shipped v2.22 | Google-issued link or writereview fallback, en/Hinglish/Hindi same-ask copy + lint, local-only share log; paid SMS pass-through only, not built |
 | Competitor snapshot, sentiment/topics | Planned P1 | Growth tier; geo-grid/AI-visibility watch, don't build yet |
 | 100+ site monitoring, citation sync, CRM/phones | Skip | Data-partner cost / different product at this price |

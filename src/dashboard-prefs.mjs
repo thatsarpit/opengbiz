@@ -64,8 +64,9 @@ export function filterByMeta(reviews, metaById = {}, { tag = "", assignee = "", 
 export function validateTemplate(input = {}) {
   const t = (input && typeof input === "object") ? input : {};
   const name = cleanText(t.name, 60), body = String(t.body ?? "").trim().slice(0, 1000);
-  if (!name || !body) return null;
-  return { id: cleanText(t.id, 40) || name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""),
+  const id = cleanText(t.id, 40) || name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  if (!name || !body || !id) return null;
+  return { id,
     name, body,
     language: pick(t.language, ["auto", "en", "hinglish", "hi"], "auto"),
     min_stars: Math.min(5, Math.max(1, Math.trunc(Number(t.min_stars)) || 1)),
@@ -130,4 +131,177 @@ export function exportBundle({ client = null, reviews = [], metaById = {}, prefs
     preferences: validatePrefs(prefs),
     reviews: reviews.map(r => ({ ...r, workflow: validateReviewMeta(metaById[r.review_id] || {}) })),
     report, note: "Export from OpenGBiz dashboard. Drafts in this file are not posted replies." };
+}
+
+// --- Portable settings bundle: export / import (no lock-in) -----------------
+// Your voice, templates, auto-draft rules and review workflow metadata are
+// plain JSON you own. Export from one browser/deployment, import into
+// another — or leave entirely. Import is strict: unknown keys are dropped,
+// sizes are capped, dangerous object keys are rejected, rules pointing at
+// missing templates are dropped, and nothing imported can auto-post
+// (rules only choose a draft; exact-text human approval still gates writes).
+export const SETTINGS_BUNDLE_FORMAT = "opengbiz-settings";
+export const SETTINGS_BUNDLE_VERSION = 1;
+export const SETTINGS_CAPS = Object.freeze({
+  templates: 100, rules: 50, review_meta_entries: 500, bytes: 512 * 1024,
+});
+const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const isPlainObject = v => !!v && typeof v === "object" && !Array.isArray(v);
+
+export function validateDraftRule(input = {}, templateIds = null) {
+  if (!isPlainObject(input)) return null;
+  const template_id = cleanText(input.template_id, 40);
+  if (!template_id) return null;
+  if (templateIds && !templateIds.has(template_id)) return null;
+  const min = Math.min(5, Math.max(1, Math.trunc(Number(input.min_stars)) || 1));
+  const max = Math.min(5, Math.max(min, Math.trunc(Number(input.max_stars)) || 5));
+  const keyword = cleanText(input.keyword, 60).toLowerCase();
+  return { min_stars: min, max_stars: max,
+    ...(keyword ? { keyword } : {}), template_id };
+}
+
+function cleanTemplates(list, warnings) {
+  const seen = new Set(), out = [];
+  let dropped = 0;
+  for (const raw of (Array.isArray(list) ? list : [])) {
+    if (out.length >= SETTINGS_CAPS.templates) { dropped++; continue; }
+    const t = validateTemplate(raw);
+    if (!t || seen.has(t.id)) { dropped++; continue; }
+    seen.add(t.id); out.push(t);
+    if (replyGuardrails(t.body).length)
+      warnings.push(`Template "${t.id}" would trip reply guardrails; kept, fix before use.`);
+  }
+  return { templates: out, dropped };
+}
+function cleanRules(list, templateIds) {
+  const out = [], seen = new Set();
+  let dropped = 0;
+  for (const raw of (Array.isArray(list) ? list : [])) {
+    if (out.length >= SETTINGS_CAPS.rules) { dropped++; continue; }
+    const r = validateDraftRule(raw, templateIds);
+    if (!r) { dropped++; continue; }
+    const key = JSON.stringify(r);
+    if (seen.has(key)) { dropped++; continue; }
+    seen.add(key); out.push(r);
+  }
+  return { rules: out, dropped };
+}
+function cleanReviewMeta(map) {
+  const out = {};
+  let dropped = 0;
+  if (!isPlainObject(map)) return { review_meta: out, dropped };
+  for (const [rawKey, value] of Object.entries(map)) {
+    const key = cleanText(rawKey, 200);
+    if (!key || DANGEROUS_KEYS.has(key) || !isPlainObject(value) ||
+        Object.prototype.hasOwnProperty.call(out, key) ||
+        Object.keys(out).length >= SETTINGS_CAPS.review_meta_entries) {
+      dropped++; continue;
+    }
+    out[key] = validateReviewMeta(value);
+  }
+  return { review_meta: out, dropped };
+}
+
+export function exportSettingsBundle({ prefs = {}, templates = [], rules = [],
+  reviewMeta = {}, exportedAt = null } = {}) {
+  const warnings = [];
+  const { templates: cleanT } = cleanTemplates(templates, warnings);
+  const ids = new Set(cleanT.map(t => t.id));
+  const { rules: cleanR } = cleanRules(rules, ids);
+  const { review_meta } = cleanReviewMeta(reviewMeta);
+  return {
+    format: SETTINGS_BUNDLE_FORMAT,
+    format_version: SETTINGS_BUNDLE_VERSION,
+    exported_at: exportedAt || new Date().toISOString(),
+    app: "OpenGBiz",
+    preferences: validatePrefs(prefs),
+    templates: cleanT,
+    rules: cleanR,
+    review_meta,
+    note: "Portable OpenGBiz settings. Importing never posts anything: " +
+      "auto-draft rules only choose a draft and a human approves exact text.",
+  };
+}
+
+// mode "replace": imported settings become the settings.
+// mode "merge": imported wins per template id / review-meta key; rules are
+// unioned (deduped); preferences come from the import.
+export function importSettingsBundle(input, { mode = "replace", current = {} } = {}) {
+  const errors = [], warnings = [];
+  let data = input;
+  if (typeof input === "string") {
+    if (new TextEncoder().encode(input).length > SETTINGS_CAPS.bytes)
+      return { ok: false, errors: ["Settings file is larger than 512 KB."], warnings, settings: null };
+    try { data = JSON.parse(input); }
+    catch { return { ok: false, errors: ["Settings file is not valid JSON."], warnings, settings: null }; }
+  }
+  if (!isPlainObject(data))
+    return { ok: false, errors: ["Settings file must be a JSON object."], warnings, settings: null };
+
+  let prefsIn, templatesIn, rulesIn, metaIn;
+  if (data.format === SETTINGS_BUNDLE_FORMAT) {
+    if (!Number.isInteger(data.format_version) || data.format_version < 1)
+      return { ok: false, warnings, settings: null,
+        errors: ["Settings file has a missing or invalid format_version."] };
+    if (data.format_version > SETTINGS_BUNDLE_VERSION)
+      return { ok: false, warnings, settings: null,
+        errors: [`Settings format v${data.format_version} is newer than this ` +
+          `OpenGBiz supports (v${SETTINGS_BUNDLE_VERSION}). Update OpenGBiz first.`] };
+    prefsIn = data.preferences; templatesIn = data.templates;
+    rulesIn = data.rules; metaIn = data.review_meta;
+  } else if (isPlainObject(data.prefs) || Array.isArray(data.templates)) {
+    // Pre-2.23 dashboard export: { prefs, templates, rules }.
+    warnings.push("Legacy preferences export recognised; re-export after import for the versioned format.");
+    prefsIn = data.prefs; templatesIn = data.templates; rulesIn = data.rules; metaIn = {};
+  } else {
+    return { ok: false, warnings, settings: null,
+      errors: ["Not an OpenGBiz settings file (missing format tag)."] };
+  }
+  if (mode !== "replace" && mode !== "merge")
+    return { ok: false, errors: [`Unknown import mode "${mode}".`], warnings, settings: null };
+
+  const imported = cleanTemplates(templatesIn, warnings);
+  const importedMeta = cleanReviewMeta(metaIn);
+  let templates = imported.templates, review_meta = importedMeta.review_meta;
+  let droppedTemplates = imported.dropped, droppedMeta = importedMeta.dropped;
+
+  if (mode === "merge") {
+    const curWarnings = [];
+    const cur = cleanTemplates(current.templates, curWarnings);
+    const importedIds = new Set(templates.map(t => t.id));
+    const merged = [...templates,
+      ...cur.templates.filter(t => !importedIds.has(t.id))];
+    droppedTemplates += Math.max(0, merged.length - SETTINGS_CAPS.templates);
+    templates = merged.slice(0, SETTINGS_CAPS.templates);
+    const curMeta = cleanReviewMeta(current.reviewMeta ?? current.review_meta);
+    review_meta = { ...curMeta.review_meta, ...review_meta };
+    const metaKeys = Object.keys(review_meta);
+    if (metaKeys.length > SETTINGS_CAPS.review_meta_entries) {
+      droppedMeta += metaKeys.length - SETTINGS_CAPS.review_meta_entries;
+      review_meta = Object.fromEntries(
+        metaKeys.slice(0, SETTINGS_CAPS.review_meta_entries).map(k => [k, review_meta[k]]));
+    }
+  }
+  const ids = new Set(templates.map(t => t.id));
+  const importedRules = cleanRules(rulesIn, ids);
+  let rules = importedRules.rules, droppedRules = importedRules.dropped;
+  if (mode === "merge") {
+    const curRules = cleanRules(current.rules, ids);
+    const seen = new Set(rules.map(r => JSON.stringify(r)));
+    for (const r of curRules.rules)
+      if (!seen.has(JSON.stringify(r))) { rules.push(r); seen.add(JSON.stringify(r)); }
+    if (rules.length > SETTINGS_CAPS.rules) {
+      droppedRules += rules.length - SETTINGS_CAPS.rules;
+      rules = rules.slice(0, SETTINGS_CAPS.rules);
+    }
+  }
+  if (droppedTemplates) warnings.push(`${droppedTemplates} template(s) dropped (invalid, duplicate id, or over the ${SETTINGS_CAPS.templates} cap).`);
+  if (droppedRules) warnings.push(`${droppedRules} auto-draft rule(s) dropped (invalid, duplicate, missing template, or over the ${SETTINGS_CAPS.rules} cap).`);
+  if (droppedMeta) warnings.push(`${droppedMeta} review workflow entr${droppedMeta === 1 ? "y" : "ies"} dropped (invalid key/value or over the ${SETTINGS_CAPS.review_meta_entries} cap).`);
+
+  return { ok: errors.length === 0, errors, warnings,
+    counts: { templates: templates.length, rules: rules.length,
+      review_meta: Object.keys(review_meta).length,
+      dropped: { templates: droppedTemplates, rules: droppedRules, review_meta: droppedMeta } },
+    settings: { preferences: validatePrefs(prefsIn), templates, rules, review_meta } };
 }
