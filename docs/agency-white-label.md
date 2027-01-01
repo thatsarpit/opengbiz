@@ -1,0 +1,49 @@
+# Agency white-label spec
+
+Status: **spec only, gated hosted layer.** Self-hosted MIT core stays
+free; white-label + hosted WhatsApp approval + custom domain are the
+paid layer. Tenancy foundation exists gated off (see
+`multi-tenancy.md`); branding/domains/client links are build.
+
+## Branding
+
+Per-tenant display name, logo (https-only, content-type checked),
+primary/accent colours (hex-validated), support email, legal footer,
+locale/timezone. Applied to dashboard, per-host PWA manifest, approval
+pages, email, WhatsApp template brand variable. All strings escaped —
+branding is an XSS surface, test it. "Powered by OpenGBiz" removable
+only on paid white-label tier; audit/legal footer never removable.
+
+## Client approval links
+
+Signed scoped link per proposal/client queue: hashed token bound to
+tenant + client + proposal + epoch + payload hash, expiry ≤ proposal
+expiry, single-decision, revocable, uniform 404, rate-limited, audited,
+`noindex`, strict referrer policy. Page shows exact payload with
+Approve / Request edit / Reject, no account needed. Tenant policy:
+client approval alone, or agency + client quorum for high-risk tools.
+Client edit requests create comment/new epoch, never direct mutation
+unless tenant enables it. Links are capabilities like `approval_id`:
+never logged, delivered via agency channel or bound-approver digest.
+
+## Isolation and domains
+
+`tenant_id` on every tenant table with composite indexes; tenant-scoped
+query helper only; D1 has no RLS so adversarial tests are mandatory
+(cross-tenant read/approve/token/hostname/session all fail closed).
+Per-tenant envelope encryption for Google tokens/approver phones;
+per-tenant hashed credentials; hostname resolves tenant before auth
+from a verified table only — spoofed Host resolves to nothing.
+Default `{slug}` subdomain; custom domain via Cloudflare for SaaS
+custom hostnames with TXT verification and automatic SSL, fallback to
+subdomain on failure. PWA manifest/cache per host.
+
+## Pricing channel
+
+Wholesale flat per location/month, no per-seat/per-approval metering,
+fair-use WhatsApp utility allowance included (message cost is paise;
+see `whatsapp-approval.md`), overage pass-through or soft-cap to
+pull-mode, never surprise bills. Indicative: Agency $29/mo ≤10
+locations, $79/mo ≤50, custom above; India INR + GST invoicing. Agency
+sets client price, keeps margin, no revenue-share tracking in v1.
+Downgrade removes branding/domain, never deletes data or blocks export.
