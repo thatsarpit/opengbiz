@@ -79,6 +79,7 @@ function variants({ stars: rawStars, lang, name, business, aspects, serious }) {
   const hi = name ? ` ${name}` : "";
   const a = aspects.map(k => ASPECT_PHRASE[lang][k]).filter(Boolean);
   const sign = business ? `\n— Team ${business}` : "";
+  const cap = (t) => t ? t[0].toUpperCase() + t.slice(1) : t;
   const join = (xs) => xs.length <= 1 ? (xs[0] || "") : `${xs.slice(0, -1).join(", ")} ${lang === "en" ? "and" : lang === "hi" ? "और" : "aur"} ${xs.at(-1)}`;
   if (lang === "hi") {
     if (stars >= 4) return [
@@ -100,11 +101,11 @@ function variants({ stars: rawStars, lang, name, business, aspects, serious }) {
       `Thank you${hi}, aapki raay hamare liye bahut important hai. Jald phir milenge.${sign}`,
       `Thank you${hi}! Phir aaiye, swagat rahega.${sign}`];
     if (stars === 3) return [
-      `Honest feedback ke liye thank you${hi}. ${a.length ? `${join(a)} par aapki baat note kar li hai.` : "Aapki baat note kar li hai."} Agli baar aur better karne ki koshish karenge.${sign}`,
+      `Honest feedback ke liye thank you${hi}. ${a.length ? `${cap(join(a))} par aapki baat note kar li hai.` : "Aapki baat note kar li hai."} Agli baar aur better karne ki koshish karenge.${sign}`,
       `Thank you${hi}. Aapka experience aur better hona chahiye tha, hum is par kaam karenge.${sign}`,
       `Feedback ke liye thank you${hi}, sudhaar ki koshish rahegi.${sign}`];
     return [
-      `Sorry${hi}, ye experience hum bilkul nahi chahte the. ${a.length ? `${join(a)} ko lekar aapki baat team tak pahuncha di hai.` : "Aapki baat team tak pahuncha di hai."} Batane ke liye thank you.${sign}`,
+      `Sorry${hi}, ye experience hum bilkul nahi chahte the. ${a.length ? `${cap(join(a))} ko lekar aapki baat team tak pahuncha di hai.` : "Aapki baat team tak pahuncha di hai."} Batane ke liye thank you.${sign}`,
       `Sorry${hi}. Aapki shikayat gambhirta se li hai aur team ise dekhegi.${sign}`,
       `Sorry${hi}, batane ke liye thank you. Hum sudhaar karenge.${sign}`];
   }
@@ -164,6 +165,32 @@ export function demoDraft(input) {
   };
 }
 
+// Star-rating examples for /try/: fictional reviews, replies produced by
+// demoDraft itself so the page can never show copy the guardrails would
+// block. Guidance is practice, not a ranking/results claim.
+const EXAMPLE_INPUTS = [
+  { stars: 5, reviewer: "Priya", review: "Lovely food, friendly staff and comfortable seating. Will come again.",
+    guidance: "Name what they praised, thank them by name, keep it short. A 5-star reply is for the next reader as much as the reviewer." },
+  { stars: 4, reviewer: "Rohan", review: "Great ambience and music, and the food was good too.",
+    guidance: "Thank them and name the positives they mentioned. If a 4-star review names one friction point, acknowledge it plainly — never argue, and never promise a fix you cannot deliver." },
+  { stars: 3, reviewer: "Meera", review: "Average experience. We waited a long time for our order.",
+    guidance: "A 3-star review is a gift: it tells you exactly what to fix. Note the specific point, do not get defensive, do not offer a discount to change the rating." },
+  { stars: 2, reviewer: "Arjun", review: "Waited 40 minutes and the food arrived cold.",
+    guidance: "Apologise for the experience, name the complaint back so they know it was read, and say the team will look at it. Never invent a refund or a cause." },
+  { stars: 1, reviewer: "Sana", review: "Dirty washroom and a long wait. Very disappointed.",
+    guidance: "Stay calm and brief. Apologise, take it seriously, no excuses and no counter-attack — future customers judge the reply, not the argument." },
+];
+export const STAR_EXAMPLES = Object.freeze(EXAMPLE_INPUTS.map(e => {
+  const out = demoDraft({ review: e.review, stars: e.stars, language: "en",
+    businessName: "Demo Café", reviewerName: e.reviewer });
+  const hinglish = demoDraft({ review: e.review, stars: e.stars, language: "hinglish",
+    businessName: "Demo Café", reviewerName: e.reviewer });
+  const reply = out.drafts[0]?.text ?? "", hinglishReply = hinglish.drafts[0]?.text ?? "";
+  return Object.freeze({ ...e, fictional: true, reply, hinglish_reply: hinglishReply,
+    guardrails_passed: !!reply && !!hinglishReply
+      && validateDraft(reply).ok && validateDraft(hinglishReply).ok });
+}));
+
 const esc = s => String(s).replace(/[&<>"]/g,
   c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
@@ -174,6 +201,7 @@ export function tryHtml(origin) {
     ["Is the review reply generator free?", "Yes. Paste a review, pick the star rating, and get three guardrail-checked draft replies. No sign-up and no email wall."],
     ["Is my pasted review stored or sent to an AI company?", "No. The preview is rule-based, runs on our server, is not stored in our database or logged by the app, and makes no AI provider call. Personal details in the text are redacted before drafting; your IP is kept briefly in memory only for rate limiting."],
     ["Will this post the reply to Google for me?", "No. These are drafts to copy and check yourself. In OpenGBiz a human approves the exact text before anything posts."],
+    ["How should a reply differ by star rating?", "5 stars: thank them and name what they praised. 3 stars: note the specific point without getting defensive. 1-2 stars: apologise for the experience, name the complaint back, and never invent a refund, cause or fix. Examples for every rating are on this page."],
   ].map(([q, a]) => ({ "@type": "Question", name: q, acceptedAnswer: { "@type": "Answer", text: a } })) };
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -234,6 +262,13 @@ footer{border-top:1px solid var(--border);margin-top:44px;padding:26px 0 48px;co
 <p class="err" id="err" role="alert" hidden></p>
 <div id="out" aria-live="polite"></div>
 </div>
+<h2 id="examples">Reply examples by star rating</h2>
+<p>Fictional reviews for a fictional Demo Café — the replies are generated by the same guardrail-checked engine above, so you can see exactly how tone changes from 5 stars to 1. Adapt the words to your business; never copy a reply that promises something you have not done.</p>
+${STAR_EXAMPLES.map(e => `<div class="draft"><b><span role="img" aria-label="${e.stars} out of 5 stars">${"★".repeat(e.stars)}${"☆".repeat(5 - e.stars)}</span> · example</b>
+<p><strong>Review (fictional):</strong> “${esc(e.review)}” — ${esc(e.reviewer)}</p>
+<p><strong>Reply:</strong> ${esc(e.reply)}</p>
+<p><strong>Hinglish version:</strong> ${esc(e.hinglish_reply)}</p>
+<p class="hint">${esc(e.guidance)}</p></div>`).join("\n")}
 <h2>Why drafts, not auto-replies?</h2>
 <p>Because a reply with your name on it should be read by you first. This preview is instant and rule-based; in <strong>${APP_NAME}</strong> every new review gets a draft in your saved voice and language, and <strong>a human approves the exact text</strong> before anything posts to Google. Approvals are single-use and expire in 15 minutes.</p>
 <p>Want that for every review, plus posts, profile health and a weekly report? Self-host free forever (MIT), or hosted from $12/month.</p>
@@ -244,6 +279,7 @@ footer{border-top:1px solid var(--border);margin-top:44px;padding:26px 0 48px;co
 <p><strong>Is it really free?</strong> Yes — no sign-up, no email wall. Fair-use rate limits apply.</p>
 <p><strong>Does it post to Google?</strong> No. Copy a draft, check it, post it yourself. Nothing here can post.</p>
 <p><strong>What languages?</strong> English, Hinglish and Hindi are detected from the review text.</p>
+<p><strong>How should a reply differ by star rating?</strong> 5 stars: thank them and name what they praised. 3 stars: note the specific point without getting defensive. 1-2 stars: apologise for the experience, name the complaint back, and never invent a refund, cause or fix. Examples for every rating are on this page.</p>
 </main>
 <footer><div class="wrap">${APP_NAME} v${VERSION} · Approval-first Google Business Profile management. $0 self-host (MIT), hosted from $12/month. Not affiliated with Google.
 <br><a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="/switch/">Switching guides</a> · <a href="https://github.com/thatsarpit/opengbiz">GitHub</a></div></footer>
