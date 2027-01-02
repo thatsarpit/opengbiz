@@ -129,7 +129,7 @@ test("worker demo read tools + dashboard/docs/openapi", async () => {
   await assert.rejects(() => callTool(e, "gbp_upload_media",
     { client_id: "demo", account_location: "x", media: { sourceUrl: "https://example.com/y.jpg" } }), /demo_read_only|read-only/);
   for (const [path, needle] of [["/dashboard", "profile completeness"], ["/docs", "gbp_draft_replies"],
-      ["/openapi.json", "x-mcp-tools"], ["/health", "2.36.0"]]) {
+      ["/openapi.json", "x-mcp-tools"], ["/health", "2.37.0"]]) {
     const r = await worker.fetch(new Request(`https://x${path}`), e);
     assert.equal(r.status, 200, path); assert.match(await r.text(), new RegExp(needle.replace(".", "\\.")));
   }

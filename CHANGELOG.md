@@ -6,6 +6,24 @@ semantic versioning. A code release is not a deployment: upgrading a live
 Worker additionally requires the pre-deploy gate in `DEPLOY.md` (migrations
 first, secrets as Secret bindings, distinct approval token).
 
+## [2.37.0] — 2027-01-02
+
+### Added
+- Alert recipient verification (`src/alert-recipients.mjs`, draft
+  verification columns merged into draft `migrations-draft/0015_alert_sender.sql`): confirmed opt-in with
+  hashed single-use 24h verification tokens (attempt-capped, resend
+  cooldown/daily cap), scope+epoch binding so a token cannot verify a
+  recipient for another client or after disconnect, global suppression
+  for hard bounce/invalid/complaint/unsubscribe, scope-required
+  eligibility (no backlog blast to newly verified recipients), and a
+  sender-readiness checklist (SPF/DKIM/DMARC, verified recipient).
+  Sender planner enforces verification when records are supplied
+  (legacy consent-only plans are stamped not-sendable); corrupt/stale
+  verified records and unknown-reason suppressions fail closed.
+  Dashboard alert card shows the recipient registry is not stored yet;
+  nothing sends. Research:
+  `docs/research/2027-01-02-alert-recipients.md`.
+
 ## [2.36.0] — 2027-01-02
 
 ### Added

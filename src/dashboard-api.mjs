@@ -26,6 +26,7 @@ import { listProposals } from "./proposals.mjs";
 import { filterReviews, ratingTrend, responseStats, REVIEW_FILTERS, REVIEW_SORTS } from "./insights.mjs";
 import { alertQueue, alertPrefsFromQuery } from "./review-alerts.mjs";
 import { planAlertDelivery, deliverySummary } from "./alert-delivery.mjs";
+import { recipientSummary } from "./alert-recipients.mjs";
 import { listReplyStamps, mergeFirstReply } from "./reply-stamps.mjs";
 import { POST_LIST_FILTERS, POST_LIST_SORTS } from "./posts-operator.mjs";
 import { reviewLinkFromLocation, REVIEW_REQUEST_LANGUAGES } from "./review-request.mjs";
@@ -294,7 +295,10 @@ async function api(req, env, deps, url) {
           alerts: (() => { const ap = alertPrefsFromQuery(url.searchParams).prefs;
             return { ...alertQueue(compact, ap, { sampleCapped: !!all.truncated }),
               delivery: deliverySummary(planAlertDelivery(compact,
-                { alertPrefs: ap, sampleCapped: !!all.truncated })) }; })(),
+                { alertPrefs: ap, sampleCapped: !!all.truncated })),
+              // No recipient registry is stored yet (draft migration 0015
+              // unapplied, no sender): summary over zero records, labelled.
+              recipients: recipientSummary([]) }; })(),
           templates: { catalog: TEMPLATE_CATALOG, voice,
             note: "Read-only: reply templates + saved client voice. Drafts still need exact-text human approval." },
           next_offset: offset + limit < rows.length ? offset + limit : null,
@@ -1075,6 +1079,9 @@ function alertCard(data) {
     " would send now · " + fmt(dv.digest) + " in the daily digest" +
     (dv.capped_and_batched ? " (" + fmt(dv.capped_and_batched) + " capped into digest)" : "") +
     (dv.deferred ? " · " + fmt(dv.deferred) + " deferred" : "") + "."));
+  if (a.recipients) card.appendChild(h("p", "muted small",
+    "Alert recipients: registry not stored yet (counts unknown) — " +
+    "only verified recipients may receive alerts, and no sender is live yet."));
   card.appendChild(h("p", "muted small",
     "1–2★ and serious allegations are urgent, 3★ same-day, 4–5★ digest" +
     (a.sample_capped ? " (fetched reviews only, scan capped)" : "") +
