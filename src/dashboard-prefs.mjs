@@ -5,6 +5,7 @@
 // auto-draft rules only choose a draft; exact-text human approval still
 // gates every reply.
 import { replyGuardrails } from "./gbp.mjs";
+import { validateAlertPrefs } from "./review-alerts.mjs";
 
 export const PREF_DEFAULTS = Object.freeze({
   theme: "system", density: "comfortable", accent: "neutral",
@@ -12,9 +13,47 @@ export const PREF_DEFAULTS = Object.freeze({
   tone: "warm", language: "auto", brand_name: "", signoff: "",
   notify_new_review: true, notify_low_star: true, notify_weekly_report: true,
   notify_channel: "email", // reports are email/dashboard/MCP only, never WhatsApp
+  // Alert triage prefs (v2.35 wiring): consumed by alertQueue via
+  // alertPrefsFromDashboardPrefs; local-only like the rest until tenant
+  // accounts ship. Defaults mirror DEFAULT_ALERT_PREFS in review-alerts.
+  alert_digest: true,
+  alert_quiet_start_hour: 22, alert_quiet_end_hour: 8,
+  alert_tz_offset_minutes: 330, alert_urgent_bypasses_quiet: false,
 });
 const pick = (v, allowed, fallback) => allowed.includes(v) ? v : fallback;
 const cleanText = (v, max) => String(v ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, max);
+const hourOr = (v, fb) => Number.isInteger(v) && v >= 0 && v <= 23 ? v : fb;
+const tzOr = v => Number.isInteger(v) && v >= -720 && v <= 840
+  ? v : PREF_DEFAULTS.alert_tz_offset_minutes;
+
+/**
+ * Map dashboard notification prefs to validated alert-triage prefs.
+ * Semantics (labelled in Settings UI):
+ *  - notify_new_review off  -> full mute (enabled_tiers: []).
+ *  - notify_low_star off    -> urgent/prompt tiers off; digest may stay.
+ *    A serious allegation still surfaces while any tier is on (see
+ *    classifyReviewAlert) — muting low-star noise must not hide harm.
+ *  - alert_digest off       -> 4-5 star digest tier off.
+ *  - notify_channel dashboard -> queue is shown in dashboard only; the
+ *    future sender must not email (enforced in alert-sender planning).
+ * Returns { prefs, channel, errors } — prefs always validated.
+ */
+export function alertPrefsFromDashboardPrefs(input = {}) {
+  const p = validatePrefs(input);
+  const tiers = [];
+  if (p.notify_new_review && p.notify_low_star) tiers.push("urgent", "prompt");
+  if (p.notify_new_review && p.alert_digest) tiers.push("digest");
+  const checked = validateAlertPrefs({
+    enabled_tiers: tiers,
+    quiet_start_hour: p.alert_quiet_start_hour,
+    quiet_end_hour: p.alert_quiet_end_hour,
+    tz_offset_minutes: p.alert_tz_offset_minutes,
+    urgent_bypasses_quiet: p.alert_urgent_bypasses_quiet,
+  });
+  return { prefs: checked.ok ? checked.prefs : null,
+    channel: p.notify_channel,
+    errors: checked.ok ? [] : checked.errors };
+}
 
 export function validatePrefs(input = {}) {
   const p = (input && typeof input === "object" && !Array.isArray(input)) ? input : {};
@@ -32,6 +71,11 @@ export function validatePrefs(input = {}) {
     notify_low_star: p.notify_low_star !== false,
     notify_weekly_report: p.notify_weekly_report !== false,
     notify_channel: pick(p.notify_channel, ["email", "dashboard"], PREF_DEFAULTS.notify_channel),
+    alert_digest: p.alert_digest !== false,
+    alert_quiet_start_hour: hourOr(p.alert_quiet_start_hour, PREF_DEFAULTS.alert_quiet_start_hour),
+    alert_quiet_end_hour: hourOr(p.alert_quiet_end_hour, PREF_DEFAULTS.alert_quiet_end_hour),
+    alert_tz_offset_minutes: tzOr(p.alert_tz_offset_minutes),
+    alert_urgent_bypasses_quiet: p.alert_urgent_bypasses_quiet === true,
   };
 }
 

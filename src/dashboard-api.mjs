@@ -24,7 +24,7 @@ import { summarizeReviews, compactReview } from "./gbp.mjs";
 import { bulkDrafts, TEMPLATE_CATALOG } from "./templates.mjs";
 import { listProposals } from "./proposals.mjs";
 import { filterReviews, ratingTrend, responseStats, REVIEW_FILTERS, REVIEW_SORTS } from "./insights.mjs";
-import { alertQueue } from "./review-alerts.mjs";
+import { alertQueue, alertPrefsFromQuery } from "./review-alerts.mjs";
 import { planAlertDelivery, deliverySummary } from "./alert-delivery.mjs";
 import { listReplyStamps, mergeFirstReply } from "./reply-stamps.mjs";
 import { POST_LIST_FILTERS, POST_LIST_SORTS } from "./posts-operator.mjs";
@@ -291,9 +291,10 @@ async function api(req, env, deps, url) {
           low_star_unreplied: summary.lowStarUnreplied,
           trend: ratingTrend(compact, { sampleCapped: !!all.truncated }),
           response: responseStats(compact, { sampleCapped: !!all.truncated }),
-          alerts: { ...alertQueue(compact, {}, { sampleCapped: !!all.truncated }),
-            delivery: deliverySummary(planAlertDelivery(compact,
-              { sampleCapped: !!all.truncated })) },
+          alerts: (() => { const ap = alertPrefsFromQuery(url.searchParams).prefs;
+            return { ...alertQueue(compact, ap, { sampleCapped: !!all.truncated }),
+              delivery: deliverySummary(planAlertDelivery(compact,
+                { alertPrefs: ap, sampleCapped: !!all.truncated })) }; })(),
           templates: { catalog: TEMPLATE_CATALOG, voice,
             note: "Read-only: reply templates + saved client voice. Drafts still need exact-text human approval." },
           next_offset: offset + limit < rows.length ? offset + limit : null,
@@ -603,7 +604,10 @@ function lsSet(key, value) { try { localStorage.setItem(key, JSON.stringify(valu
 var prefs = Object.assign({ theme: "system", density: "comfortable", accent: "neutral",
   default_filter: "all", default_sort: "priority", tone: "warm", language: "auto",
   brand_name: "", signoff: "", notify_new_review: true, notify_low_star: true,
-  notify_weekly_report: true, notify_channel: "email" }, lsGet("opengbiz-prefs", {}));
+  notify_weekly_report: true, notify_channel: "email", alert_digest: true,
+  alert_quiet_start_hour: 22, alert_quiet_end_hour: 8,
+  alert_tz_offset_minutes: 330, alert_urgent_bypasses_quiet: false },
+  lsGet("opengbiz-prefs", {}));
 var reviewMeta = lsGet("opengbiz-review-meta", {});
 var customTemplates = lsGet("opengbiz-templates", []);
 var draftRules = lsGet("opengbiz-draft-rules", []);
@@ -1045,7 +1049,7 @@ function responseCard(data) {
 function alertCard(data) {
   var a = data.alerts; if (!a || !a.counts) return null;
   var c = a.counts;
-  if (!c.urgent && !c.prompt && !c.digest) return null;
+  if (!c.urgent && !c.prompt && !c.digest && !c.suppressed) return null;
   var card = h("div", "card"); card.style.marginBottom = "1rem";
   var head = h("div", "row"); head.style.justifyContent = "space-between";
   var t = h("h3", null, "Alert queue"); t.style.cssText = "margin:0;font-size:.95rem";
@@ -1055,7 +1059,8 @@ function alertCard(data) {
   card.appendChild(h("p", null,
     fmt(c.urgent) + " urgent · " + fmt(c.prompt) + " same-day · " + fmt(c.digest) +
     " digest" + (c.overdue ? " · " + fmt(c.overdue) + " past reply target" : "") +
-    (c.deferred ? " · " + fmt(c.deferred) + " held by quiet hours" : "")));
+    (c.deferred ? " · " + fmt(c.deferred) + " held by quiet hours" : "") +
+    (c.suppressed ? " · " + fmt(c.suppressed) + " muted by your alert settings" : "")));
   if (a.burst && a.burst.burst) card.appendChild(h("p", null,
     "Unusual review burst: " + fmt(a.burst.low_star_in_window) + " low-star in " +
     fmt(a.burst.window_hours) + "h — human review advised; a burst alone does not prove reviews are fake."));
@@ -1073,7 +1078,7 @@ function alertCard(data) {
   card.appendChild(h("p", "muted small",
     "1–2★ and serious allegations are urgent, 3★ same-day, 4–5★ digest" +
     (a.sample_capped ? " (fetched reviews only, scan capped)" : "") +
-    ". Classification only — OpenGBiz does not send alerts yet; this is the order a sender would use."));
+    ". Your Settings alert toggles and quiet hours shape this queue. Classification only — OpenGBiz does not send alerts yet; this is the order a sender would use."));
   return card;
 }
 function renderReviews(res) {
@@ -1318,8 +1323,16 @@ async function loadReviews(offset, append) {
   var list = document.querySelector("[data-reviews-list]");
   if (!append) { list.setAttribute("aria-busy", "true"); }
   try {
+    var tiers = [];
+    if (prefs.notify_new_review && prefs.notify_low_star) tiers.push("urgent", "prompt");
+    if (prefs.notify_new_review && prefs.alert_digest !== false) tiers.push("digest");
     var qs = "?account_location=" + encodeURIComponent(state.location.account_location) +
       "&filter=" + state.filter + "&sort=" + state.sort + "&offset=" + (offset || 0) + "&limit=20" +
+      "&alert_tiers=" + (tiers.length ? tiers.join(",") : "none") +
+      "&alert_quiet_start=" + (prefs.alert_quiet_start_hour ?? 22) +
+      "&alert_quiet_end=" + (prefs.alert_quiet_end_hour ?? 8) +
+      "&alert_tz_offset=" + (prefs.alert_tz_offset_minutes ?? 330) +
+      "&alert_urgent_bypass=" + (prefs.alert_urgent_bypasses_quiet ? "1" : "0") +
       (state.q ? "&q=" + encodeURIComponent(state.q) : "");
     var res = await api("/api/dashboard/clients/" + encodeURIComponent(state.clientId) + "/reviews" + qs);
     state._appending = !!append;
@@ -1449,7 +1462,7 @@ function cleanImportedSettings(data) {
   } else return null;
   function pick(v, allowed, fb) { return allowed.indexOf(v) >= 0 ? v : fb; }
   function text(v, max) { return String(v === null || v === undefined ? "" : v)
-    .replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, max); }
+    .replace(/[\\u0000-\\u001f\\u007f]/g, " ").trim().slice(0, max); }
   var p = (prefsIn && typeof prefsIn === "object" && !Array.isArray(prefsIn)) ? prefsIn : {};
   var preferences = {
     theme: pick(p.theme, ["system", "light", "dark"], "system"),
@@ -1463,7 +1476,18 @@ function cleanImportedSettings(data) {
     notify_new_review: p.notify_new_review !== false,
     notify_low_star: p.notify_low_star !== false,
     notify_weekly_report: p.notify_weekly_report !== false,
-    notify_channel: pick(p.notify_channel, ["email", "dashboard"], "email") };
+    notify_channel: pick(p.notify_channel, ["email", "dashboard"], "email"),
+    alert_digest: p.alert_digest !== false,
+    alert_quiet_start_hour: Number.isInteger(p.alert_quiet_start_hour) &&
+      p.alert_quiet_start_hour >= 0 && p.alert_quiet_start_hour <= 23
+      ? p.alert_quiet_start_hour : 22,
+    alert_quiet_end_hour: Number.isInteger(p.alert_quiet_end_hour) &&
+      p.alert_quiet_end_hour >= 0 && p.alert_quiet_end_hour <= 23
+      ? p.alert_quiet_end_hour : 8,
+    alert_tz_offset_minutes: Number.isInteger(p.alert_tz_offset_minutes) &&
+      p.alert_tz_offset_minutes >= -720 && p.alert_tz_offset_minutes <= 840
+      ? p.alert_tz_offset_minutes : 330,
+    alert_urgent_bypasses_quiet: p.alert_urgent_bypasses_quiet === true };
   var templates = [], ids = Object.create(null), guardrailHits = [];
   (Array.isArray(templatesIn) ? templatesIn : []).forEach(function (t) {
     if (!t || typeof t !== "object" || templates.length >= 100) { dropped++; return; }
@@ -1471,8 +1495,8 @@ function cleanImportedSettings(data) {
     var id = text(t.id, 40) || name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
     if (!name || !body || !id || ids[id]) { dropped++; return; }
     ids[id] = true;
-    if (/https?:\/\/|www\.|[\w.+-]+@[\w-]+\.[\w.]+|#\w+|\b(discounts?|coupons?|free offer)\b|%\s*off\b/i.test(body) ||
-        /\b[\w-]+(\.[\w-]+)*\.(com|in|net|org|io|co|me|ly|site|shop|online|info|biz|app|link|xyz)\b/i.test(body))
+    if (/https?:\\/\\/|www\\.|[\\w.+-]+@[\\w-]+\\.[\\w.]+|#\\w+|\\b(discounts?|coupons?|free offer)\\b|%\\s*off\\b/i.test(body) ||
+        /\\b[\\w-]+(\\.[\\w-]+)*\\.(com|in|net|org|io|co|me|ly|site|shop|online|info|biz|app|link|xyz)\\b/i.test(body))
       guardrailHits.push(name);
     templates.push({ id: id, name: name, body: body,
       language: pick(t.language, ["auto", "en", "hinglish", "hi"], "auto"),
@@ -1514,7 +1538,7 @@ function cleanImportedSettings(data) {
 function renderSettings() {
   var el = body("settings"); if (!el) return; clear(el); setBusy("settings", false);
   var card = h("div", "card");
-  card.appendChild(h("p", "muted small", "Saved in this browser only (local-only) until tenant accounts ship. Reports go by email, dashboard or MCP — never WhatsApp."));
+  card.appendChild(h("p", "muted small", "Saved in this browser only (local-only) until tenant accounts ship. Reports go by email, dashboard or MCP — never WhatsApp. Alert quiet hours use IST (UTC+5:30) unless changed via settings import."));
   var grid = h("div", "grid kpis");
   var theme = selectOf([["system","Theme: system"],["light","Theme: light"],["dark","Theme: dark"]], prefs.theme);
   var density = selectOf([["comfortable","Density: comfortable"],["compact","Density: compact"]], prefs.density);
@@ -1522,15 +1546,23 @@ function renderSettings() {
   var filter = selectOf([["all","Default filter: all"],["unreplied","Default filter: unreplied"],["low","Default filter: low-star"],["replied","Default filter: replied"]], prefs.default_filter);
   var sort = selectOf([["priority","Default sort: priority"],["newest","Default sort: newest"],["oldest","Default sort: oldest"],["stars_desc","Default sort: highest"],["stars_asc","Default sort: lowest"]], prefs.default_sort);
   var channel = selectOf([["email","Alerts: email"],["dashboard","Alerts: dashboard only"]], prefs.notify_channel);
+  var hourOpts = function (label) { var o = []; for (var i = 0; i < 24; i++)
+    o.push([String(i), label + " " + (i < 10 ? "0" : "") + i + ":00"]); return o; };
+  var quietStart = selectOf(hourOpts("Quiet from"), String(prefs.alert_quiet_start_hour ?? 22));
+  var quietEnd = selectOf(hourOpts("Quiet until"), String(prefs.alert_quiet_end_hour ?? 8));
   [["Theme", theme], ["Density", density], ["Accent / branding", accent],
-   ["Reviews default filter", filter], ["Reviews default sort", sort], ["Notification channel", channel]]
+   ["Reviews default filter", filter], ["Reviews default sort", sort], ["Notification channel", channel],
+   ["Alert quiet hours start", quietStart], ["Alert quiet hours end", quietEnd]]
    .forEach(function (pair) { grid.appendChild(field(pair[0], pair[1])); });
   card.appendChild(grid);
   var brand = h("input", "input"); brand.value = prefs.brand_name; brand.placeholder = "Brand / business name for templates";
   var signoff = h("input", "input"); signoff.value = prefs.signoff; signoff.placeholder = "Sign-off, e.g. Team KONA";
   card.appendChild(field("Brand name (white-label preview)", brand));
   card.appendChild(field("Reply sign-off", signoff));
-  [["notify_new_review", "Alert on new reviews"], ["notify_low_star", "Alert instantly on 1-3 star reviews"],
+  [["notify_new_review", "Alert on new reviews (off = mute all alert tiers)"],
+   ["notify_low_star", "Alert instantly on 1-3 star reviews (serious allegations still surface)"],
+   ["alert_digest", "Digest for 4-5 star reviews"],
+   ["alert_urgent_bypasses_quiet", "Urgent alerts bypass quiet hours"],
    ["notify_weekly_report", "Weekly report email"]].forEach(function (pair) {
     var row = h("label", "row"); var box = h("input"); box.type = "checkbox"; box.checked = !!prefs[pair[0]];
     box.addEventListener("change", function () { prefs[pair[0]] = box.checked; savePrefs(); });
@@ -1540,7 +1572,10 @@ function renderSettings() {
   save.addEventListener("click", function () {
     prefs.theme = theme.value; prefs.density = density.value; prefs.accent = accent.value;
     prefs.default_filter = filter.value; prefs.default_sort = sort.value;
-    prefs.notify_channel = channel.value; prefs.brand_name = brand.value.trim().slice(0, 80);
+    prefs.notify_channel = channel.value;
+    prefs.alert_quiet_start_hour = Number(quietStart.value);
+    prefs.alert_quiet_end_hour = Number(quietEnd.value);
+    prefs.brand_name = brand.value.trim().slice(0, 80);
     prefs.signoff = signoff.value.trim().slice(0, 80); savePrefs(); toast("Settings saved in this browser.");
     loadReviews(0, false); });
   row.appendChild(save);
@@ -1657,12 +1692,12 @@ function renderSettings() {
       function finishImport(clean) {
       var summary = "Replace settings in this browser with " + clean.templates.length +
         " template(s), " + clean.rules.length + " auto-draft rule(s) and " +
-        Object.keys(clean.review_meta).length + " review workflow entries?\n" +
-        "Templates: " + (clean.templates.map(function (t) { return t.name; }).join(", ") || "none") + "\n" +
+        Object.keys(clean.review_meta).length + " review workflow entries?\\n" +
+        "Templates: " + (clean.templates.map(function (t) { return t.name; }).join(", ") || "none") + "\\n" +
         "Brand: " + (clean.preferences.brand_name || "(blank)") +
-        " · Sign-off: " + (clean.preferences.signoff || "(blank)") + "\n" +
+        " · Sign-off: " + (clean.preferences.signoff || "(blank)") + "\\n" +
         (clean.guardrail_hits.length ? "WARNING: these templates contain links/offers and will be blocked by reply guardrails: " +
-          clean.guardrail_hits.join(", ") + "\n" : "") +
+          clean.guardrail_hits.join(", ") + "\\n" : "") +
         "Importing never posts anything.";
       if (!window.confirm(summary)) return;
       prefs = clean.preferences; customTemplates = clean.templates;
@@ -1692,10 +1727,10 @@ function renderSettings() {
         .then(function (bundle) {
           var clean = cleanImportedSettings(bundle);
           if (!clean) { toast("That pack could not be read.", true); return; }
-          var summary = "Merge the " + pack.name + " pack into your templates?\n" +
+          var summary = "Merge the " + pack.name + " pack into your templates?\\n" +
             clean.templates.length + " template(s), " + clean.rules.length +
-            " auto-draft rule(s). Your brand, sign-off and settings are kept.\n" +
-            "Templates: " + clean.templates.map(function (t) { return t.name; }).join(", ") + "\n" +
+            " auto-draft rule(s). Your brand, sign-off and settings are kept.\\n" +
+            "Templates: " + clean.templates.map(function (t) { return t.name; }).join(", ") + "\\n" +
             "Applying never posts anything.";
           if (!window.confirm(summary)) return;
           var ids = {}; clean.templates.forEach(function (t) { ids[t.id] = true; });
@@ -1813,7 +1848,7 @@ var paletteItems = [], paletteIndex = 0, paletteReturnFocus = null;
 function paletteSources() {
   var items = [];
   document.querySelectorAll(".nav a").forEach(function (a) {
-    items.push({ label: a.textContent.trim().replace(/\s+–$/, ""), hint: "Section",
+    items.push({ label: a.textContent.trim().replace(/\\s+–$/, ""), hint: "Section",
       run: function () { window.location.hash = a.getAttribute("href");
         var target = document.querySelector(a.getAttribute("href") + "-h");
         if (target) target.focus(); } });

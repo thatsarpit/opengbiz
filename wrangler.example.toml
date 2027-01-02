@@ -120,3 +120,13 @@ migrations_dir = "migrations"
 #   GOOGLE_AUTH_CLIENT_ID / GOOGLE_AUTH_CLIENT_SECRET
 #                   optional; login-only Google OAuth client, MUST differ
 #                   from the GBP GOOGLE_CLIENT_ID connect client
+#   ALERT_SENDER_ENABLED    optional var; exactly "true" is one of four
+#                           alert-sender gates (docs/alert-sender.md).
+#                           Leave unset/false: planner is dry-run only
+#   ALERT_LEDGER_READY      optional var; "true" only after draft
+#                           migration 0015 is reviewed/applied
+#   ALERT_EMAIL_PROVIDER_KEY optional secret; only if not using the
+#                           Cloudflare Email Service EMAIL binding
+#   EMAIL                   optional send_email binding (Cloudflare Email
+#                           Service) for a future alert sender; not wired
+#                           to any send path yet

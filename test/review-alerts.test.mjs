@@ -71,7 +71,7 @@ test("queue orders urgent>prompt>digest, oldest first, counts + cap honest", () 
   const rows = [rev(5), rev(3), rev(1, { review_id: "new1", created_at: ago(1) }),
     rev(2, { review_id: "old2", created_at: ago(3) }), rev(1, { replied: true })];
   const q = alertQueue(rows, {}, { now: NOW });
-  assert.deepEqual(q.counts, { urgent: 2, prompt: 1, digest: 1, none: 1, overdue: 0, deferred: 0 });
+  assert.deepEqual(q.counts, { urgent: 2, prompt: 1, digest: 1, none: 1, overdue: 0, deferred: 0, suppressed: 0 });
   assert.equal(q.queue[0].review_id, "old2");
   assert.equal(q.truncated, false);
   assert.equal(alertQueue(rows, {}, { now: NOW, cap: 2 }).truncated, true);

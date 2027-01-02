@@ -59,3 +59,8 @@ BYOK_BASE_URL=
 BYOK_MODEL=
 CLOUDFLARE_ACCOUNT_ID=
 CLOUDFLARE_API_TOKEN=
+
+# Alert sender gated off, dry-run planner only (docs/alert-sender.md)
+ALERT_SENDER_ENABLED=
+ALERT_LEDGER_READY=
+ALERT_EMAIL_PROVIDER_KEY=<redacted>

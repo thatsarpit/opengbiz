@@ -6,6 +6,35 @@ semantic versioning. A code release is not a deployment: upgrading a live
 Worker additionally requires the pre-deploy gate in `DEPLOY.md` (migrations
 first, secrets as Secret bindings, distinct approval token).
 
+## [2.36.0] — 2027-01-02
+
+### Added
+- Alert prefs wiring: dashboard Settings toggles (new reviews, low-star
+  instant, 4–5★ digest) and quiet-hours start/end now shape the alert
+  queue end to end — browser sends them per request, the server parses a
+  strict allowlist (`alertPrefsFromQuery`), disabled tiers are suppressed
+  and counted (never silently re-tiered), and a serious allegation still
+  surfaces while any tier is enabled. Full mute wins over everything.
+  Prefs ride the portable settings bundle like the rest.
+- Gated alert sender design (`src/alert-sender.mjs`, `docs/alert-sender.md`,
+  draft ledger `migrations-draft/0015_alert_sender.sql`): a dry-run
+  delivery planner with explicit per-recipient consent records (granted
+  at, notice version, channel scope, revocation, yearly re-confirmation),
+  exact per-location routing (no wildcards, no default recipient),
+  business-key dedupe with cooldown (tier escalation re-alerts), quiet
+  hours, daily instant cap overflowing to a labelled digest, and a
+  four-gate `senderGate()` that defaults off. Nothing sends; WhatsApp
+  routes are rejected (not a feature); approval gate untouched.
+  Research: `docs/research/2027-01-02-alert-sender-design.md` — Pub/Sub
+  at-least-once dedupe, Cloudflare Email binding, CAN-SPAM/DPDP consent
+  shape; no latency or deliverability claim.
+
+### Fixed
+- Dashboard `/app.js` syntax error: single-escaped backslashes inside
+  the `APP_JS` template literal (settings-import guardrail regex,
+  confirm-dialog newlines) were eaten at runtime, so the served client
+  JS did not parse. Double-escaped; a parse regression test now guards it.
+
 ## [2.35.0] — 2027-01-02
 
 ### Added

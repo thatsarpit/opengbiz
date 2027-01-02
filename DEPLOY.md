@@ -373,3 +373,12 @@ Names only: `WHATSAPP_ENABLED`, `WHATSAPP_MODE`, `WHATSAPP_PROVIDER`, `WHATSAPP_
 ## Inbuilt AI drafts (optional, gated off)
 
 Names only: `AI_DRAFT_ENABLED`, `AI_DRAFT_PROVIDER`, `AI_DRAFT_ALLOWED_PROVIDERS`, `AI_DRAFT_MODEL`, `AI_DRAFT_DAILY_CAP`, `AI_DRAFT_KILL_SWITCH`, `GEMINI_API_KEY`, `GEMINI_PAID_TIER_ACK`, `OPENROUTER_API_KEY`, `OPENROUTER_ZDR`, `BYOK_API_KEY`, `BYOK_BASE_URL`, `BYOK_MODEL`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`. Workers AI needs `[ai] binding = "AI"`. See `docs/ai-draft.md`; human approval always.
+
+## Alert sender (optional, gated off, dry-run planner only)
+
+Names only: `ALERT_SENDER_ENABLED`, `ALERT_LEDGER_READY`,
+`ALERT_EMAIL_PROVIDER_KEY`, and the Cloudflare Email Service `EMAIL`
+binding. Leave all unset: v2.36.0 ships prefs wiring + a dry-run
+planner (`src/alert-sender.mjs`), no send path. Launch gates and order
+are in `docs/alert-sender.md`; draft ledger is
+`migrations-draft/0015_alert_sender.sql` (do not apply from draft).

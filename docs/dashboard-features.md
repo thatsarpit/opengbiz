@@ -28,7 +28,7 @@ OpenGBiz includes them at Solo $12 / ₹499. White-label is the agency gate.
 | Performance/keywords, weekly report v2, snapshots | Shipped | Copy + JSON export + print/PDF v2.17; scheduled email planned |
 | Multi-location switcher, client binding | Shipped | Bulk cross-location actions planned |
 | Team roles/permissions | Planned | Better Auth orgs: owner/manager/viewer, location-scoped; seats not hard-gated |
-| Notifications: new/low-star/weekly prefs | Local prefs v2.17 | Sender planned; email/dashboard/MCP only, **reports never WhatsApp** |
+| Notifications: new/low-star/digest prefs + quiet hours | Local prefs, wired to alert queue v2.35 | Sender designed + gated off (consent/routing/dedupe planner, dry-run); email/dashboard/MCP only, **reports never WhatsApp** |
 | Integrations: MCP + OAuth + scoped tokens | Shipped | Webhooks/Zapier/Make/Sheets planned (Growth) |
 | API keys | Partial | Scoped MCP tokens shipped; self-serve key UI planned |
 | Billing / plan usage | Planned | Paddle intl + Razorpay India; usage meters per location |

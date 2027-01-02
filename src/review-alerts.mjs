@@ -43,6 +43,7 @@ export const DEFAULT_ALERT_PREFS = Object.freeze({
   quiet_end_hour: 8,          // local hour quiet hours end (exclusive)
   tz_offset_minutes: 330,     // operator local offset from UTC (IST default)
   urgent_bypasses_quiet: false, // opt-in: default never wakes anyone
+  enabled_tiers: ["urgent", "prompt", "digest"], // operator tier switches
 });
 
 const PREF_RULES = {
@@ -55,6 +56,9 @@ const PREF_RULES = {
   quiet_end_hour: v => Number.isInteger(v) && v >= 0 && v <= 23,
   tz_offset_minutes: v => Number.isInteger(v) && v >= -720 && v <= 840,
   urgent_bypasses_quiet: v => typeof v === "boolean",
+  enabled_tiers: v => Array.isArray(v) && v.length <= 3 &&
+    v.every(t => ["urgent", "prompt", "digest"].includes(t)) &&
+    new Set(v).size === v.length,
 };
 
 /** Strict prefs validation: unknown keys and out-of-range values fail
@@ -150,6 +154,20 @@ export function classifyReviewAlert(review = {}, prefsInput = {}, now = Date.now
   } else if (overdue) {
     reasons.push("sla_overdue");
   }
+  // Operator tier switches (dashboard prefs wiring): a disabled tier is
+  // suppressed to none, never silently re-tiered. Serious allegations are
+  // the one exception to a *partial* switch-off: if any tier is enabled a
+  // serious allegation still surfaces as urgent, because turning off
+  // low-star instant alerts must not hide a safety/legal claim. Turning
+  // every tier off (enabled_tiers: []) is a full mute and wins.
+  if (!prefs.enabled_tiers.includes(tier) &&
+      !(serious && prefs.enabled_tiers.length > 0)) {
+    const r = result("none", [...reasons, "tier_disabled_by_prefs"], prefs,
+      { stars, serious, ageHours, nowMs, createdMs, overdue });
+    return { ...r, suppressed_tier: tier };
+  }
+  if (serious && !prefs.enabled_tiers.includes("urgent"))
+    reasons.push("serious_overrides_tier_prefs");
   return result(tier, reasons, prefs, { stars, serious, ageHours, nowMs, createdMs, overdue });
 }
 
@@ -188,11 +206,12 @@ export function alertQueue(reviews = [], prefsInput = {}, { now = Date.now(), ca
   const rows = Array.isArray(reviews) ? reviews : [];
   const limit = Number.isInteger(cap) && cap >= 1 && cap <= 500 ? cap : 50;
   const classified = rows.map(r => ({ review: r, alert: classifyReviewAlert(r, prefsInput, now) }));
-  const counts = { urgent: 0, prompt: 0, digest: 0, none: 0, overdue: 0, deferred: 0 };
+  const counts = { urgent: 0, prompt: 0, digest: 0, none: 0, overdue: 0, deferred: 0, suppressed: 0 };
   for (const { alert } of classified) {
     counts[alert.tier] += 1;
-    if (alert.overdue) counts.overdue += 1;
+    if (alert.overdue && alert.tier !== "none") counts.overdue += 1;
     if (alert.deferred_until) counts.deferred += 1;
+    if (alert.suppressed_tier) counts.suppressed += 1;
   }
   const queued = classified
     .filter(({ alert }) => alert.tier !== "none")
@@ -209,6 +228,7 @@ export function alertQueue(reviews = [], prefsInput = {}, { now = Date.now(), ca
       ...alert,
     })),
     sample_capped: Boolean(sampleCapped),
+    prefs_applied: prefsCheck.ok ? prefsCheck.prefs : null,
     prefs_error: prefsCheck.ok ? null : prefsCheck.errors,
     note: "Classification only — no alert is sent by OpenGBiz core yet; this is the queue a sender would deliver. No dedupe/alerted-state yet: a sender must track what it already sent." +
       (sampleCapped ? " Counts cover fetched reviews only (scan capped), not totals." : ""),
@@ -312,4 +332,48 @@ export function editRealert(before = {}, after = {}, prefsInput = {}, now = Date
       after.stars < before.stars && b.tier === "urgent" && a.tier !== "urgent") reasons.push("stars_dropped_to_urgent");
   return { realert: reasons.length > 0 && b.tier !== "none", reasons,
     before_tier: a.tier, after_tier: b.tier, alert: b };
+}
+
+/**
+ * Parse alert prefs from dashboard query params (the browser holds prefs
+ * local-only until tenant accounts ship, so it sends them per request;
+ * the server never trusts them beyond this strict allowlist). Unknown
+ * params are ignored, malformed values fail closed with named errors and
+ * the caller falls back to defaults — a hand-edited URL cannot widen
+ * alerting beyond validated bounds or enable a sender.
+ * Params: alert_tiers=urgent,prompt,digest|none, alert_quiet_start,
+ * alert_quiet_end, alert_tz_offset, alert_urgent_bypass=1|0.
+ */
+export function alertPrefsFromQuery(searchParams) {
+  const get = k => {
+    try { return typeof searchParams?.get === "function"
+      ? searchParams.get(k) : searchParams?.[k] ?? null; }
+    catch { return null; }
+  };
+  const input = {}, errors = [];
+  const tiers = get("alert_tiers");
+  if (tiers !== null && tiers !== undefined && tiers !== "") {
+    const list = String(tiers).split(",").map(t => t.trim().toLowerCase()).filter(Boolean);
+    input.enabled_tiers = list.length === 1 && list[0] === "none" ? [] : list;
+  }
+  const intParam = (param, key) => {
+    const v = get(param);
+    if (v === null || v === undefined || v === "") return;
+    if (!/^-?\d+$/.test(String(v).trim())) { errors.push(`invalid pref: ${key}`); return; }
+    input[key] = Number(v);
+  };
+  intParam("alert_quiet_start", "quiet_start_hour");
+  intParam("alert_quiet_end", "quiet_end_hour");
+  intParam("alert_tz_offset", "tz_offset_minutes");
+  const bypass = get("alert_urgent_bypass");
+  if (bypass !== null && bypass !== undefined && bypass !== "") {
+    if (["1", "true"].includes(String(bypass).toLowerCase())) input.urgent_bypasses_quiet = true;
+    else if (["0", "false"].includes(String(bypass).toLowerCase())) input.urgent_bypasses_quiet = false;
+    else errors.push("invalid pref: urgent_bypasses_quiet");
+  }
+  if (errors.length) return { ok: false, errors, prefs: { ...DEFAULT_ALERT_PREFS } };
+  const checked = validateAlertPrefs(input);
+  return checked.ok
+    ? { ok: true, errors: [], prefs: checked.prefs, input }
+    : { ok: false, errors: checked.errors, prefs: { ...DEFAULT_ALERT_PREFS } };
 }
