@@ -26,12 +26,13 @@ const timeOf = r => {
 const repliedOf = r => !!(r?.reviewReply || r?.replied);
 const toCompact = r => (r && ("starRating" in r || "reviewReply" in r
   || (r.reviewer && typeof r.reviewer === "object")))
-  ? compactReview(r)
+  ? { ...compactReview(r), first_reply_at: r?.first_reply_at || null }
   : { review_id: r?.review_id ?? null, name: r?.name ?? null, stars: starOf(r),
       reviewer: r?.reviewer || null, comment: String(r?.comment || "").slice(0, 500),
       created_at: r?.created_at || r?.createTime || null,
       replied: repliedOf(r), reply: r?.reply || null,
-      reply_updated_at: r?.reply_updated_at || r?.reviewReply?.updateTime || null };
+      reply_updated_at: r?.reply_updated_at || r?.reviewReply?.updateTime || null,
+      first_reply_at: r?.first_reply_at || null };
 
 function summaryOf(reviews) {
   const rated = reviews.map(starOf).filter(s => s !== null);

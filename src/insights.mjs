@@ -72,28 +72,43 @@ const parseT = v => { const t = Date.parse(v || ""); return Number.isFinite(t) ?
 const round1 = n => n < 1 ? Math.round(n * 100) / 100 : Math.round(n * 10) / 10;
 
 /** Reply response-time + unreplied ageing over compact reviews.
- *  Response time = review created_at -> reply_updated_at (Google's
- *  reviewReply.updateTime). Caveat, stated in `note`: that timestamp is the
- *  reply's last update, so an edited reply measures to its latest edit, not
- *  its first posting — it can only overstate, never understate, the wait.
- *  Rows with missing/invalid/future timestamps, or a reply dated before the
- *  review, are counted as unmeasured/unknown-age and excluded from every
+ *  Response time = review created_at -> first reply. Preferred source is
+ *  `first_reply_at`, OpenGBiz's own write-once stamp taken when it posted
+ *  the reply (src/reply-stamps.mjs): Google's reviewReply has no
+ *  createTime, only updateTime (last modified), so an edited reply moves
+ *  Google's timestamp and would overstate the wait. Rows without a stamp
+ *  (replies posted outside OpenGBiz, or pre-migration) fall back to
+ *  reply_updated_at and are counted in `measured_by_source` so the mix is
+ *  never hidden. A stamp inconsistent with Google's data (before the
+ *  review, in the future, or after the reply's last update beyond clock
+ *  skew) is ignored in favour of the fallback. Rows with
+ *  missing/invalid/future timestamps, or a reply dated before the review,
+ *  are counted as unmeasured/unknown-age and excluded from every
  *  statistic — never treated as instant. No measured replies => null
  *  medians/percentages, never a fake 0. `sample_capped` mirrors the fetch
  *  truncation flag. */
 export function responseStats(rows = [], { now = Date.now(), sampleCapped = false } = {}) {
   const durations = [];
   let replied = 0, unmeasuredReplied = 0;
+  const bySource = { stamped_first_reply: 0, google_last_update: 0 };
   const ageing = { under_24h: 0, d1_3: 0, d3_7: 0, over_7d: 0, unknown_age: 0 };
   let unreplied = 0, lowStarOver72h = 0, oldestUnrepliedHours = null;
   for (const r of rows || []) {
     const created = parseT(r?.created_at);
     if (r?.replied) {
       replied++;
-      const repliedAt = parseT(r?.reply_updated_at);
+      const googleAt = parseT(r?.reply_updated_at);
+      const stampAt = parseT(r?.first_reply_at);
+      // Stamp wins only when consistent: not before the review, not in
+      // the future, and not after Google's last-update time (5 min skew).
+      const stampOk = stampAt !== null && created !== null &&
+        stampAt >= created && stampAt <= now &&
+        (googleAt === null || stampAt <= googleAt + 5 * 60e3);
+      const repliedAt = stampOk ? stampAt : googleAt;
       if (created === null || repliedAt === null || repliedAt < created || repliedAt > now) {
         unmeasuredReplied++; continue;
       }
+      bySource[stampOk ? "stamped_first_reply" : "google_last_update"]++;
       durations.push((repliedAt - created) / HOUR);
     } else {
       unreplied++;
@@ -122,6 +137,7 @@ export function responseStats(rows = [], { now = Date.now(), sampleCapped = fals
   return {
     sample_capped: !!sampleCapped,
     replied, measured_replies: n, unmeasured_replies: unmeasuredReplied,
+    measured_by_source: bySource,
     median_response_hours: median === null ? null : round1(median),
     p90_response_hours: p90 === null ? null : round1(p90),
     replied_within_24h_pct: within(24),
@@ -130,8 +146,10 @@ export function responseStats(rows = [], { now = Date.now(), sampleCapped = fals
     low_star_unreplied_over_72h: lowStarOver72h,
     oldest_unreplied_hours: oldestUnrepliedHours === null ? null : round1(oldestUnrepliedHours),
     note: "Across all fetched reviews (not just this period or filter). " +
-      "Response time uses Google's reply last-updated timestamp, so an " +
-      "edited reply measures to its latest edit. Reviews with missing or " +
+      "Response time uses OpenGBiz's first-reply stamp where it posted " +
+      "the reply (measured_by_source.stamped_first_reply); other replies " +
+      "use Google's reply last-updated timestamp, so an edited reply " +
+      "measures to its latest edit. Reviews with missing or " +
       "invalid timestamps are excluded and counted, never assumed instant." +
       (sampleCapped ? " Scan capped: figures cover fetched reviews only." : ""),
   };

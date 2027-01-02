@@ -6,6 +6,48 @@ semantic versioning. A code release is not a deployment: upgrading a live
 Worker additionally requires the pre-deploy gate in `DEPLOY.md` (migrations
 first, secrets as Secret bindings, distinct approval token).
 
+## [2.34.0] — 2027-01-02
+
+### Added
+- Review alert triage (`src/review-alerts.mjs`): deterministic
+  urgent/prompt/digest/none classification of unreplied reviews —
+  1–2★ urgent, 3★ same-day, 4–5★ digest, serious allegation urgent at
+  any rating, SLA-overdue escalation, quiet-hours deferral (urgent
+  bypass opt-in), neutral "unusual review burst" flag, edited-review
+  re-alert only on material worsening, and a PII-redacted payload
+  contract for a future sender. Surfaced as an "Alert queue" card in
+  the dashboard reviews view. Classification only: no alert is sent
+  yet, and the UI says so. Research:
+  `docs/research/2027-01-02-review-alert-triage.md` — rating-filtered
+  instant-vs-digest is table stakes in paid tools and absent from
+  Google's free alerts; keyword escalation is differentiating; no
+  latency/revenue claim is evidenced.
+- First-reply stamps (below, 2.33.0) ship in the same push; they were
+  built and reviewed in the previous hourly run but the push was
+  blocked overnight.
+
+## [2.33.0] — 2027-01-02
+
+### Added
+- First-reply stamps (`src/reply-stamps.mjs`, draft schema
+  `migrations-draft/0014_reply_stamps.sql`): when OpenGBiz posts a reply
+  it records a write-once `first_reply_at`, because Google's
+  `reviewReply` exposes only `updateTime` (last modified) — an edited
+  reply previously inflated response-time stats to its latest edit.
+  `responseStats` now prefers the stamp, falls back to Google's
+  last-update time for replies posted outside OpenGBiz (never
+  backfilled), reports the mix as `measured_by_source`, and ignores
+  stamps inconsistent with Google's data. Deleting a reply through
+  OpenGBiz clears its stamp. Stamping is best-effort and gated: while
+  draft migration 0014 is unapplied, posts still succeed and reads keep
+  the labelled Google fallback. Wired into `gbp_reply_review`,
+  `gbp_delete_reply`, `gbp_list_reviews`, the weekly report and the
+  dashboard reviews view. Research:
+  `docs/research/2027-01-02-first-reply-stamp.md` — Google documents no
+  reply createTime (v4/v1alpha); competitors report average response
+  time without publicly defining edit handling; keep the stamp, no
+  ranking claim.
+
 ## [2.32.0] — 2027-01-02
 
 ### Added

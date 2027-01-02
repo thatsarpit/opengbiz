@@ -29,7 +29,7 @@ const ASPECTS = [
   ["ambience", /\b(ambience|ambiance|atmosphere|vibe|music|decor|view|seating|parking|location)\b/i],
   ["quality", /\b(quality|work|repair|treatment|haircut|result|product)\b/i],
 ];
-const SERIOUS = /\b(food poisoning|poison\w*|hospital|injur\w*|allergic|allergy|scam|fraud|stole|theft|police|legal|lawyer|discriminat\w*|harass\w*|rat|cockroach|insect|expired medicine|wrong medicine|died|death|racist|molest\w*|zeher|bimar|बीमार|ज़हर)\b/i;
+const SERIOUS = /\b(food poisoning|poison\w*|hospital|injur\w*|allergic|allergy|scam|fraud|stole|theft|police|legal|lawyer|discriminat\w*|harass\w*|rat|cockroach|insect|expired medicine|wrong medicine|died|death|racist|molest\w*|zeher|bimar)\b|बीमार|ज़हर/i;
 
 // Labels are echoed into drafts, so they get a tight charset: letters,
 // numbers, spaces and & ' . - only. Bidi/control/format chars (visual
