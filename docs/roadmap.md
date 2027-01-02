@@ -28,7 +28,7 @@ API/quota or permission, not effort.
 | Per-approver identity | Planned for operator lane (one human-held bearer today); tenant approvers are identified in audit once tenancy is enabled |
 | Multi-tenancy (org/user/role/plan, tenant dashboard/approvals) | Foundation in code, gated OFF, migration draft not applied — see docs/multi-tenancy.md launch gates |
 | Billing (Paddle/Razorpay webhooks + entitlements) | Webhook layer in code, gated OFF, no live keys/checkout — see docs/billing.md |
-| New-review alerts | Triage v2.34.0 + delivery planner v2.35.0 (dedupe fingerprints, escalation re-alert, digest/cap/seeding) + prefs wiring & gated sender design v2.36.0 (consent, per-location routing, dedupe ledger draft); sender execution still gated off — no alert sent yet |
+| New-review alerts | Triage v2.34.0 + delivery planner v2.35.0 (dedupe fingerprints, escalation re-alert, digest/cap/seeding) + prefs wiring & gated sender design v2.36.0 (consent, per-location routing, dedupe ledger draft) + recipient verification v2.37.0 (confirmed opt-in, hashed tokens, suppression, merged into draft 0015); sender execution still gated off — no alert sent yet |
 
 Not planned: fake/gated reviews, WhatsApp report sending, per-location
 pricing in core.

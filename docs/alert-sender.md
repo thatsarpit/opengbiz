@@ -1,6 +1,6 @@
 # Alert sender — gated design (dry-run only)
 
-Status as of v2.36.0: **designed and planned, not sending.** OpenGBiz
+Status as of v2.37.0: **designed and planned, not sending.** OpenGBiz
 classifies reviews into an alert queue (v2.34.0), dashboard Settings now
 shape that queue (tier toggles + quiet hours, v2.36.0), and
 `src/alert-sender.mjs` plans deliveries deterministically. No provider is
@@ -8,7 +8,7 @@ called, no email leaves the Worker, and the dashboard still says alerts
 are not sent. WhatsApp is not an alert/report channel and a route asking
 for it is rejected, not rerouted.
 
-## The four gates (all must be green before any send)
+## The five gates (all must be green before any send)
 
 1. **Operator gate** — `ALERT_SENDER_ENABLED=true` set deliberately by the
    operator. Default off; `senderGate(env)` reports reasons, never values.
@@ -28,7 +28,18 @@ for it is rejected, not rerouted.
    cap (overflow goes to a labelled digest, never dropped silently), and
    a dedupe key not seen inside the 72h cooldown.
 
-A future executor must re-check consent at send time (withdrawal between
+5. **Verification gate (per email delivery, v2.37.0)** — consent proves
+   what was shown; verification proves mailbox control. Email items may
+   only plan for recipients verified and unsuppressed in
+   `src/alert-recipients.mjs` (canonical scope = client_id). The planner
+   enforces this when `recipientRecords` is supplied and stamps the plan
+   `verification_gate: "enforced"`; a plan stamped
+   `"not_supplied_consent_only"` is legacy preview and must never be
+   executed. A global per-email verification-send cap and POST-only
+   confirmation are launch requirements, as is one generic error from
+   the verify endpoint (no enumeration oracle).
+
+A future executor must re-check consent and verification at send time (withdrawal between
 plan and send wins), claim each `dedupe_key` in the ledger in the same
 write that claims the send (insert-before-send), and mark sent/failed —
 a crash leaves a visible `claimed` row to reconcile instead of a
