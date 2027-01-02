@@ -59,7 +59,7 @@ it on first use. Then open:
 
 | URL | What you get |
 |---|---|
-| `http://localhost:8787/health` | `{"ok":true,"service":"gbp-api","app":"OpenGBiz","version":"2.34.0",...}` |
+| `http://localhost:8787/health` | `{"ok":true,"service":"gbp-api","app":"OpenGBiz","version":"2.35.0",...}` |
 | `http://localhost:8787/demo` | Sample weekly report JSON (fictional café) |
 | `http://localhost:8787/dashboard` | Dashboard UI on sample data |
 | `http://localhost:8787/docs` | Built-in tool/endpoint docs page |
@@ -343,7 +343,7 @@ set your secrets. The manual path below is short and is the tested shape.
 4. **Deploy and verify.**
    ```sh
    npx wrangler deploy
-   curl -s https://<your-worker>/health   # expect {"ok":true,...,"version":"2.34.0"}
+   curl -s https://<your-worker>/health   # expect {"ok":true,...,"version":"2.35.0"}
    ```
    Then open `/demo` and `/dashboard` on your Worker URL, and register
    `https://<your-worker>/mcp` with the bearer header in your MCP client.
@@ -419,7 +419,7 @@ than trusting a table here.
 
 ## Known limits
 
-Current as of v2.34.0 (2027-01-02). Verified locally with the test suite and
+Current as of v2.35.0 (2027-01-02). Verified locally with the test suite and
 direct demo endpoint/tool exercise; not yet verified against a live public
 deployment.
 
@@ -429,9 +429,10 @@ deployment.
   desktop/mobile x maps/search, previous-period deltas, below-threshold
   keywords shown as such, never 0); the `gbp_performance` /
   `gbp_search_keywords` MCP tools still return raw Google JSON.
-- **No new-review alerts yet:** `/pubsub` stores pushed events in D1; nothing
-  notifies anyone, and there is no polling job (cron only publishes scheduled
-  posts).
+- **No new-review alert sending yet:** `/pubsub` stores pushed events in D1;
+  triage (v2.34.0) and a dedupe/digest/cap delivery planner (v2.35.0) exist
+  and preview in the dashboard, but nothing notifies anyone and there is no
+  polling job (cron only publishes scheduled posts).
 - **Approval = human-held token, not proven human:** the approval bearer is
   separate from the MCP bearer, but whoever holds it can approve; there is no
   per-user identity yet. Approvals show the full unclipped payload (exact +
@@ -470,9 +471,10 @@ deployment.
 - [x] Authenticated real-data dashboard (`/app`, read-only; `/dashboard` stays public demo)
 - [x] Per-client MCP scoping (scoped tokens + OAuth 2.1 AS, v2.12.0)
 - [ ] Per-approver identity (approval is still one human-held bearer)
-- [ ] New-review alerts (Pub/Sub OIDC verification shipped opt-in in v2.10.0,
-      pending live-delivery verification; notification delivery still to do —
-      today events are stored only)
+- [ ] New-review alert sender (Pub/Sub OIDC verification shipped opt-in in
+      v2.10.0, pending live-delivery verification; triage + delivery planner
+      shipped v2.34.0–v2.35.0 — sender, alerted-state storage and recipient
+      verification still to do)
 - [x] Normalised performance/keywords inside weekly reports + dashboard
 - [x] Approval-queue proposals + revoke/disconnect tool
 - [ ] Q&A via Google's Q&A API once enabled/quota-approved (see Known limits)

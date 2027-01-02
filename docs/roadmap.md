@@ -28,7 +28,7 @@ API/quota or permission, not effort.
 | Per-approver identity | Planned for operator lane (one human-held bearer today); tenant approvers are identified in audit once tenancy is enabled |
 | Multi-tenancy (org/user/role/plan, tenant dashboard/approvals) | Foundation in code, gated OFF, migration draft not applied — see docs/multi-tenancy.md launch gates |
 | Billing (Paddle/Razorpay webhooks + entitlements) | Webhook layer in code, gated OFF, no live keys/checkout — see docs/billing.md |
-| New-review alerts | Triage done (v2.34.0: urgent/prompt/digest queue, quiet hours, burst flag in dashboard); sender still planned — events stored, no alert sent yet |
+| New-review alerts | Triage (v2.34.0) + delivery planner (v2.35.0: dedupe fingerprints, escalation-only re-alert, daily digest, instant cap with overflow batched, historical-import seeding, two-phase commit) done, dashboard preview; sender + alerted-state storage still planned — no alert sent yet |
 
 Not planned: fake/gated reviews, WhatsApp report sending, per-location
 pricing in core.

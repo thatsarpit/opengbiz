@@ -6,6 +6,27 @@ semantic versioning. A code release is not a deployment: upgrading a live
 Worker additionally requires the pre-deploy gate in `DEPLOY.md` (migrations
 first, secrets as Secret bindings, distinct approval token).
 
+## [2.35.0] — 2027-01-02
+
+### Added
+- Alert delivery planner (`src/alert-delivery.mjs`): turns triage into a
+  sender-ready plan — dedupe fingerprints (no comment text in state),
+  re-alert only on tier escalation after a cooldown (serious allegation
+  bypasses it), urgent/prompt instant vs daily digest (empty digest
+  never scheduled), per-day instant cap with overflow rolled into the
+  digest instead of dropped (serious allegations bypass the cap),
+  historical-import seeding, pause/channel-off suppression with named
+  reasons, and two-phase state (`commitAlertDelivery` records only
+  provider-accepted deliveries, bounded with oldest-first pruning).
+  Channels are email/dashboard only; WhatsApp is rejected by name.
+  Dashboard alert card shows a payload-free delivery-plan preview
+  labelled as having no dedupe state yet. Planning only: no alert is
+  sent, and the UI says so. Research:
+  `docs/research/2027-01-02-alert-delivery.md` — digest/rating routing
+  is incumbent table stakes, historical-import suppression is documented
+  practice, caps/quiet-hours/escalation are undocumented design choices,
+  and no SMB evidence supports a magic alerts-per-day number.
+
 ## [2.34.0] — 2027-01-02
 
 ### Added
