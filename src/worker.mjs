@@ -34,6 +34,7 @@ import { startHtml } from "./start.mjs";
 import { privacyHtml, termsHtml, robotsTxt, sitemapXml, FAVICON_SVG } from "./legal.mjs";
 import { BENCHMARK_PATHS, benchmarkHtml } from "./benchmarks.mjs";
 import { handleDashboardRoute } from "./dashboard-api.mjs";
+import { stampFirstReply, clearReplyStamp, clearClientReplyStamps, listReplyStamps, mergeFirstReply } from "./reply-stamps.mjs";
 import { handlePwaRoute } from "./pwa.mjs";
 import { listTemplatePacks, templatePackBundle } from "./template-packs.mjs";
 import { SWITCHER_PATHS, switcherHtml } from "./switcher-pages.mjs";
@@ -389,6 +390,7 @@ async function disconnectClient(env, clientId, reason) {
     `UPDATE gbp_proposals SET status='rejected', decision_note='client disconnected',
        decided_at=CURRENT_TIMESTAMP WHERE client_id=? AND status='pending'`)
     .bind(clientId).run(); cancelledProposals = r.meta?.changes || 0; } catch { /* pre-0006 */ }
+  await clearClientReplyStamps(env, clientId); // best-effort, pre-0014 safe
   await audit(env, clientId, "client_disconnected",
     `token deleted, revoked${reason ? ` (${String(reason).slice(0, 120)})` : ""}`);
   return { client_id: clientId, label: row.label, revoked: true, already_revoked: false,
@@ -798,7 +800,8 @@ async function callTool(env, name, a, principal = { type: "static" }) {
         case "gbp_list_reviews": {
           const all = await c.listReviews(needAL());
           const summary = summarizeReviews(all);
-          const compact = all.map(compactReview);
+          const compact = mergeFirstReply(all.map(compactReview),
+            await listReplyStamps(env, { clientId: a.client_id, accountLocation: needAL() }));
           const trend = ratingTrend(compact, { sampleCapped: !!all.truncated });
           if (a.summary_only) { out = { summary, truncated: !!all.truncated,
             unreplied_count: summary.unreplied, trend,
@@ -850,7 +853,13 @@ async function callTool(env, name, a, principal = { type: "static" }) {
         case "gbp_search_keywords": { const { start, end } = monthRange(a);
           out = await c.searchKeywords(needLocation(), start, end); break; }
         case "gbp_weekly_report": {
-          const reviews = await c.listReviews(needAL());
+          const fetched = await c.listReviews(needAL());
+          const stamps = await listReplyStamps(env,
+            { clientId: a.client_id, accountLocation: needAL() });
+          const reviews = fetched.map(r => ({ ...r,
+            first_reply_at: r.reviewReply
+              ? (stamps.get((r.name || "").split("/").pop()) || null) : null }));
+          reviews.truncated = fetched.truncated;
           let performance = null, keywords = [];
           const loc = a.location || (isDemo(a.client_id) ? DEMO_LOCATION : null);
           if (loc) { if (!isLocationName(loc)) throw invalid("location must be locations/{id}");
@@ -956,8 +965,32 @@ async function callTool(env, name, a, principal = { type: "static" }) {
             ...(isDemo(a.client_id) ? { demo: true, note: "Sample location; link is illustrative, not a real profile." } : {}),
             ...reviewRequestKit(loc, { language: a.language || "en" }) };
           break; }
-        case "gbp_reply_review": out = await c.replyReview(a.account_location, a.review_id, a.comment); break;
-        case "gbp_delete_reply": out = await c.deleteReply(a.account_location, a.review_id); break;
+        case "gbp_reply_review": {
+          // Pre-read (best-effort): updateReply creates OR edits, so only
+          // stamp when no reply existed — editing an externally-posted
+          // reply must not stamp the edit time as a first reply. A
+          // failed pre-read means no stamp, never a blocked post.
+          let hadReply = null;
+          try { const before = await c.getReview(a.account_location, a.review_id);
+            hadReply = !!before?.reviewReply; } catch { /* unknown */ }
+          out = await c.replyReview(a.account_location, a.review_id, a.comment);
+          // Best-effort write-once first-reply stamp (draft migration
+          // 0014): Google exposes only the reply's last-update time, so
+          // without this an edit would inflate response-time stats. A
+          // stamp failure never fails the posted reply.
+          const stamp = hadReply === false
+            ? await stampFirstReply(env, { clientId: a.client_id,
+                accountLocation: a.account_location, reviewId: a.review_id,
+                at: out?.updateTime })
+            : { stamped: false, first_reply_at: null,
+                reason: hadReply ? "existing_reply" : "pre_read_failed" };
+          if (out && typeof out === "object") out = { ...out, first_reply_stamp: stamp };
+          break; }
+        case "gbp_delete_reply": {
+          out = await c.deleteReply(a.account_location, a.review_id);
+          await clearReplyStamp(env, { clientId: a.client_id,
+            accountLocation: a.account_location, reviewId: a.review_id });
+          break; }
         case "gbp_create_post": out = await c.createPost(a.account_location, a.post); break;
         case "gbp_update_post": out = await c.updatePost(a.post_name, a.post, a.update_mask || "summary"); break;
         case "gbp_delete_post": out = await c.deletePost(a.post_name); break;

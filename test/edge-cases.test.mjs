@@ -165,17 +165,25 @@ test("guardrails: offer/hashtag variants blocked", () => {
 });
 
 // ---------- approval lifecycle ----------
-test("approval: happy path consumes once, reuse blocked, Google hit once", async () => {
+test("approval: happy path consumes once, reuse blocked, one Google write", async () => {
   const e = env(); await seedClient(e);
   const approval_id = await approve(e, "gbp_reply_review", REPLY);
-  const g = stubGoogle(() => ({ status: 200, body: { comment: "Thank you!" } }));
+  const g = stubGoogle((url, opt) => opt.method === "GET"
+    ? { status: 200, body: { name: "accounts/1/locations/2/reviews/r1" } }
+    : { status: 200, body: { comment: "Thank you!" } });
   try {
     const out = await callTool(e, "gbp_reply_review", { ...REPLY, approval_id });
     assert.equal(out.comment, "Thank you!");
-    assert.equal(g.calls.length, 1); assert.equal(g.calls[0].method, "PUT");
+    // One best-effort pre-read (first-reply stamp gate) + exactly one write.
+    assert.deepEqual(g.calls.map(c => c.method), ["GET", "PUT"]);
+    // Draft migration 0014 unapplied here: stamp reports migration_required
+    // and the posted reply still succeeds — stamping never blocks a post.
+    assert.equal(out.first_reply_stamp.stamped, false);
+    assert.ok(["migration_required", "unavailable"]
+      .includes(out.first_reply_stamp.reason));
     assert.equal(e.DB.tables.approvals[0].used, 1);
     await rejectsCode(() => callTool(e, "gbp_reply_review", { ...REPLY, approval_id }), "approval_invalid");
-    assert.equal(g.calls.length, 1); // reuse never reached Google
+    assert.equal(g.calls.length, 2); // reuse never reached Google
   } finally { g.restore(); }
 });
 test("approval: tampered payload blocked and approval stays usable for exact payload", async () => {

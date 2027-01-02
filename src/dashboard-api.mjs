@@ -24,6 +24,8 @@ import { summarizeReviews, compactReview } from "./gbp.mjs";
 import { bulkDrafts, TEMPLATE_CATALOG } from "./templates.mjs";
 import { listProposals } from "./proposals.mjs";
 import { filterReviews, ratingTrend, responseStats, REVIEW_FILTERS, REVIEW_SORTS } from "./insights.mjs";
+import { alertQueue } from "./review-alerts.mjs";
+import { listReplyStamps, mergeFirstReply } from "./reply-stamps.mjs";
 import { POST_LIST_FILTERS, POST_LIST_SORTS } from "./posts-operator.mjs";
 import { reviewLinkFromLocation, REVIEW_REQUEST_LANGUAGES } from "./review-request.mjs";
 import { tokenAlerts } from "./onboarding.mjs";
@@ -275,7 +277,8 @@ async function api(req, env, deps, url) {
         const c = await deps.clientFor(env, id);
         const all = await c.listReviews(al);
         const summary = summarizeReviews(all);
-        const compact = all.map(compactReview);
+        const compact = mergeFirstReply(all.map(compactReview),
+          await listReplyStamps(env, { clientId: id, accountLocation: al }));
         const rows = filterReviews(compact, { filter, q, sort, minStars, maxStars });
         const voice = await deps.savedVoice(env, id);
         const drafts = bulkDrafts(all, voice, { limit: 50 });
@@ -287,6 +290,7 @@ async function api(req, env, deps, url) {
           low_star_unreplied: summary.lowStarUnreplied,
           trend: ratingTrend(compact, { sampleCapped: !!all.truncated }),
           response: responseStats(compact, { sampleCapped: !!all.truncated }),
+          alerts: alertQueue(compact, {}, { sampleCapped: !!all.truncated }),
           templates: { catalog: TEMPLATE_CATALOG, voice,
             note: "Read-only: reply templates + saved client voice. Drafts still need exact-text human approval." },
           next_offset: offset + limit < rows.length ? offset + limit : null,
@@ -1035,6 +1039,34 @@ function responseCard(data) {
   card.appendChild(h("p", "muted small", r.note));
   return card;
 }
+function alertCard(data) {
+  var a = data.alerts; if (!a || !a.counts) return null;
+  var c = a.counts;
+  if (!c.urgent && !c.prompt && !c.digest) return null;
+  var card = h("div", "card"); card.style.marginBottom = "1rem";
+  var head = h("div", "row"); head.style.justifyContent = "space-between";
+  var t = h("h3", null, "Alert queue"); t.style.cssText = "margin:0;font-size:.95rem";
+  head.appendChild(t);
+  if (c.urgent) head.appendChild(pill(fmt(c.urgent) + " urgent", "red"));
+  card.appendChild(head);
+  card.appendChild(h("p", null,
+    fmt(c.urgent) + " urgent · " + fmt(c.prompt) + " same-day · " + fmt(c.digest) +
+    " digest" + (c.overdue ? " · " + fmt(c.overdue) + " past reply target" : "") +
+    (c.deferred ? " · " + fmt(c.deferred) + " held by quiet hours" : "")));
+  if (a.burst && a.burst.burst) card.appendChild(h("p", null,
+    "Unusual review burst: " + fmt(a.burst.low_star_in_window) + " low-star in " +
+    fmt(a.burst.window_hours) + "h — human review advised; a burst alone does not prove reviews are fake."));
+  var top = (a.queue || [])[0];
+  if (top) card.appendChild(h("p", "muted small",
+    "Next in queue: " + top.tier + (top.stars ? " · " + top.stars + "★" : "") +
+    (top.age_hours !== null && top.age_hours !== undefined ? " · waiting " + fmtHours(top.age_hours) : "") +
+    (a.truncated ? " · queue truncated" : "")));
+  card.appendChild(h("p", "muted small",
+    "1–2★ and serious allegations are urgent, 3★ same-day, 4–5★ digest" +
+    (a.sample_capped ? " (fetched reviews only, scan capped)" : "") +
+    ". Classification only — OpenGBiz does not send alerts yet; this is the order a sender would use."));
+  return card;
+}
 function renderReviews(res) {
   var list = document.querySelector("[data-reviews-list]");
   clear(list); list.setAttribute("aria-busy", "false"); setBusy("reviews", false);
@@ -1045,6 +1077,7 @@ function renderReviews(res) {
   if (shown) shown.textContent = data.reviews.length + " of " + data.total_matching + " matching reviews" +
     (data.truncated ? " · scan capped" : "");
   if (data.trend && data.trend.buckets) list.appendChild(trendCard(data));
+  var ac = alertCard(data); if (ac) list.appendChild(ac);
   var rc = responseCard(data); if (rc) list.appendChild(rc);
   if (!data.reviews.length) { list.appendChild(emptyCard(state.q || state.filter !== "all"
     ? "No reviews match this filter." : "No reviews yet for this location.")); return; }
