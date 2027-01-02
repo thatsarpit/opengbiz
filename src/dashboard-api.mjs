@@ -25,6 +25,7 @@ import { bulkDrafts, TEMPLATE_CATALOG } from "./templates.mjs";
 import { listProposals } from "./proposals.mjs";
 import { filterReviews, ratingTrend, responseStats, REVIEW_FILTERS, REVIEW_SORTS } from "./insights.mjs";
 import { alertQueue } from "./review-alerts.mjs";
+import { planAlertDelivery, deliverySummary } from "./alert-delivery.mjs";
 import { listReplyStamps, mergeFirstReply } from "./reply-stamps.mjs";
 import { POST_LIST_FILTERS, POST_LIST_SORTS } from "./posts-operator.mjs";
 import { reviewLinkFromLocation, REVIEW_REQUEST_LANGUAGES } from "./review-request.mjs";
@@ -290,7 +291,9 @@ async function api(req, env, deps, url) {
           low_star_unreplied: summary.lowStarUnreplied,
           trend: ratingTrend(compact, { sampleCapped: !!all.truncated }),
           response: responseStats(compact, { sampleCapped: !!all.truncated }),
-          alerts: alertQueue(compact, {}, { sampleCapped: !!all.truncated }),
+          alerts: { ...alertQueue(compact, {}, { sampleCapped: !!all.truncated }),
+            delivery: deliverySummary(planAlertDelivery(compact,
+              { sampleCapped: !!all.truncated })) },
           templates: { catalog: TEMPLATE_CATALOG, voice,
             note: "Read-only: reply templates + saved client voice. Drafts still need exact-text human approval." },
           next_offset: offset + limit < rows.length ? offset + limit : null,
@@ -1061,6 +1064,12 @@ function alertCard(data) {
     "Next in queue: " + top.tier + (top.stars ? " · " + top.stars + "★" : "") +
     (top.age_hours !== null && top.age_hours !== undefined ? " · waiting " + fmtHours(top.age_hours) : "") +
     (a.truncated ? " · queue truncated" : "")));
+  var dv = a.delivery && a.delivery.counts;
+  if (dv) card.appendChild(h("p", "muted small",
+    "Delivery plan (preview, no dedupe state yet): " + fmt(dv.send_now) +
+    " would send now · " + fmt(dv.digest) + " in the daily digest" +
+    (dv.capped_and_batched ? " (" + fmt(dv.capped_and_batched) + " capped into digest)" : "") +
+    (dv.deferred ? " · " + fmt(dv.deferred) + " deferred" : "") + "."));
   card.appendChild(h("p", "muted small",
     "1–2★ and serious allegations are urgent, 3★ same-day, 4–5★ digest" +
     (a.sample_capped ? " (fetched reviews only, scan capped)" : "") +
