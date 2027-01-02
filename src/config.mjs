@@ -1,7 +1,7 @@
 // Product name lives ONLY here (plus package.json/README title) — rename in one place.
 export const APP_NAME = "OpenGBiz";
 export const APP_TAGLINE = "Free, agent-first Google Business Profile management on Cloudflare.";
-export const VERSION = "2.34.0";
+export const VERSION = "2.35.0";
 
 // Commercial constants — single source for landing/start pricing + funnel.
 // Hosted checkout is not live yet; these are published launch prices and the
