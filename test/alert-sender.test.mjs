@@ -208,3 +208,37 @@ test("planner: malformed inputs never throw and never plan a send", () => {
     assert.equal(p.counts.instant, 0);
   }
 });
+
+test("verification gate: enforced records block unverified email, dashboard exempt, duplicate email suppressed", () => {
+  const verifiedRec = { email: "owner@example.com", scope: "kona",
+    status: "verified", verified_at: ago(24), suppression_reason: null, epoch: null };
+  // Legacy consent-only planning is stamped, not silently sendable.
+  assert.equal(plan().verification_gate, "not_supplied_consent_only");
+  // Empty records: email recipient blocked despite valid consent.
+  const blocked = plan({ recipientRecords: [] });
+  assert.equal(blocked.verification_gate, "enforced");
+  assert.equal(blocked.counts.instant, 0);
+  assert.ok(blocked.suppressed.some(x =>
+    x.reason === "recipient_not_verified_or_suppressed"));
+  // Verified record (scope = clientId) passes.
+  const okPlan = plan({ recipientRecords: [verifiedRec] });
+  assert.ok(okPlan.counts.instant > 0);
+  // Suppressed record blocks even with valid consent.
+  const sup = plan({ recipientRecords: [{ ...verifiedRec, status: "suppressed",
+    suppression_reason: "complaint" }] });
+  assert.equal(sup.counts.instant, 0);
+  // Dashboard channel exempt from email verification.
+  const dash = planAlertDeliveries({
+    reviews: [rev(1, { review_id: "a" })], clientId: "kona",
+    accountLocation: LOC, now: NOW, recipientRecords: [],
+    recipients: [{ id: "dash", channel: "dashboard",
+      consent: consent({ channels: ["dashboard"] }) }],
+    routes: [route({ recipient_ids: ["dash"] })] });
+  assert.equal(dash.counts.instant, 1);
+  // Two ids, same mailbox: second suppressed, no double-send.
+  const dup = plan({ recipients: [recipient(),
+      recipient({ id: "owner2" })],
+    routes: [route({ recipient_ids: ["owner", "owner2"] })],
+    recipientRecords: [verifiedRec] });
+  assert.ok(dup.suppressed.some(x => x.reason === "duplicate_recipient_email"));
+});

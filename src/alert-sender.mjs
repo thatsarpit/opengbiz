@@ -16,6 +16,7 @@
 // recipient, missing consent, unrouted location, stale consent proof or a
 // duplicate dedupe key all suppress with a named reason instead of sending.
 import { classifyReviewAlert, alertPayload, validateAlertPrefs } from "./review-alerts.mjs";
+import { eligibleRecipients, normalizeEmail } from "./alert-recipients.mjs";
 
 export const ALERT_CHANNELS = ["email", "dashboard", "webhook"];
 export const SENDER_DEFAULTS = Object.freeze({
@@ -27,12 +28,9 @@ export const SENDER_DEFAULTS = Object.freeze({
 
 const isObj = v => !!v && typeof v === "object" && !Array.isArray(v);
 const cleanId = v => typeof v === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(v) ? v : null;
-// Deliberately conservative: one @, dotted domain, no spaces/controls.
-// Deliverability is the provider's job; this only rejects obvious junk
-// and header-injection shapes before they reach a plan.
-const cleanEmail = v => typeof v === "string" && v.length <= 254 &&
-  /^[^\s@<>()[\]\\,;:"\u0000-\u001f]+@[^\s@<>()[\]\\,;:"\u0000-\u001f]+\.[A-Za-z]{2,}$/.test(v)
-  ? v.toLowerCase() : null;
+// Same strict normaliser as recipient verification — one definition of a
+// sendable address. IDN/unicode addresses are consistently unsupported.
+const cleanEmail = v => normalizeEmail(v);
 const parseMs = v => {
   const ms = typeof v === "number" ? v : Date.parse(v ?? "");
   return Number.isFinite(ms) ? ms : null;
@@ -161,6 +159,12 @@ export function planAlertDeliveries({
   reviews = [], clientId, accountLocation, businessLabel = "",
   recipients = [], routes = [], ledger = [], prefs: prefsInput = {},
   caps = {}, sentToday = {}, now = Date.now(),
+  // Verification records (alert-recipients.mjs). Consent proves what was
+  // shown; verification proves mailbox control — neither substitutes.
+  // null = legacy consent-only planning (stamped on the plan, NOT
+  // sendable); an array (even []) enforces verified+unsuppressed for
+  // the email channel, scope = clientId exactly.
+  recipientRecords = null, recipientEpoch = null,
 } = {}) {
   const nowMs = parseMs(now) ?? Date.now();
   const prefsCheck = validateAlertPrefs(prefsInput);
@@ -174,8 +178,15 @@ export function planAlertDeliveries({
   const suppress = (reviewId, recipientId, reason, tier = null) =>
     suppressed.push({ review_id: reviewId ?? null, recipient_id: recipientId ?? null, tier, reason });
 
+  const verificationGate = recipientRecords === null
+    ? "not_supplied_consent_only" : "enforced";
+  const verifiedEmails = recipientRecords === null ? null
+    : new Set(eligibleRecipients(
+        Array.isArray(recipientRecords) ? recipientRecords : [],
+        { scope: clientId, epoch: recipientEpoch, now }).eligible);
   // Recipients: invalid/consentless records are named, never used.
   const validRecipients = new Map();
+  const seenEmails = new Set();
   for (const raw of Array.isArray(recipients) ? recipients : []) {
     const v = validateRecipient(raw, { now: nowMs });
     if (!v.ok) { suppress(null, v.id ?? null, `recipient_invalid: ${v.errors.join("; ")}`); continue; }
@@ -184,6 +195,16 @@ export function planAlertDeliveries({
     }
     if (nowMs - Date.parse(v.recipient.consent.granted_at) > consentMaxMs) {
       suppress(null, v.recipient.id, "consent_stale_reconfirm_required"); continue;
+    }
+    if (v.recipient.channel === "email") {
+      if (seenEmails.has(v.recipient.email)) {
+        suppress(null, v.recipient.id, "duplicate_recipient_email"); continue;
+      }
+      seenEmails.add(v.recipient.email);
+      if (verifiedEmails && !verifiedEmails.has(v.recipient.email)) {
+        suppress(null, v.recipient.id, "recipient_not_verified_or_suppressed");
+        continue;
+      }
     }
     validRecipients.set(v.recipient.id, v.recipient);
   }
@@ -195,11 +216,11 @@ export function planAlertDeliveries({
     .filter(r => r.client_id === clientId && r.account_location === accountLocation);
   if (!matching.length) {
     return plan({ instant, deferred, suppressed, digestItems, nowMs, prefsCheck,
-      routeError: "no_route_for_location" });
+      routeError: "no_route_for_location", verificationGate });
   }
   if (matching.length > 1) {
     return plan({ instant, deferred, suppressed, digestItems, nowMs, prefsCheck,
-      routeError: "ambiguous_multiple_routes_for_location" });
+      routeError: "ambiguous_multiple_routes_for_location", verificationGate });
   }
   const route = matching[0];
   const routed = route.recipient_ids
@@ -208,7 +229,7 @@ export function planAlertDeliveries({
     if (!validRecipients.has(id)) suppress(null, id, "routed_recipient_missing_or_no_consent");
   if (!routed.length)
     return plan({ instant, deferred, suppressed, digestItems, nowMs, prefsCheck,
-      routeError: "no_consented_recipients_on_route" });
+      routeError: "no_consented_recipients_on_route", verificationGate });
 
   const ledgerByKey = new Map();
   for (const e of Array.isArray(ledger) ? ledger : []) {
@@ -269,13 +290,13 @@ export function planAlertDeliveries({
       plannedKeys.add(key);
     }
   }
-  return plan({ instant, deferred, suppressed, digestItems, nowMs, prefsCheck, route });
+  return plan({ instant, deferred, suppressed, digestItems, nowMs, prefsCheck, route, verificationGate });
 }
 
 const intIn = (v, lo, hi, fb) =>
   Number.isInteger(v) && v >= lo && v <= hi ? v : fb;
 
-function plan({ instant, deferred, suppressed, digestItems, nowMs, prefsCheck, route = null, routeError = null }) {
+function plan({ instant, deferred, suppressed, digestItems, nowMs, prefsCheck, route = null, routeError = null, verificationGate = "not_supplied_consent_only" }) {
   const digests = [...digestItems.entries()].map(([recipientId, items]) => ({
     recipient_id: recipientId,
     channel: items[0]?.channel ?? null,
@@ -286,6 +307,7 @@ function plan({ instant, deferred, suppressed, digestItems, nowMs, prefsCheck, r
   return {
     dry_run: true,
     sent: 0,
+    verification_gate: verificationGate,
     planned_at: new Date(nowMs).toISOString(),
     route_error: routeError,
     route: route ? { client_id: route.client_id,
